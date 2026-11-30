@@ -145,7 +145,7 @@ export async function uploadPhotoAction(patientId: string, visitId: string, _: A
 
     // 1. Quick check (visit status, photo count, real image type) before any work.
     await withTransaction(shell.clinic, (tx) => checkVisitPhoto(tx, { locationId: loc, appointmentId, photo: { bytes, ...labels } }));
-    store = await fileStore();
+    store = await fileStore(shell.clinic);
     // 2. Re-encode without metadata, then store privately.
     const photo = await processVisitPhoto(bytes);
     const photoId = randomUUID();
@@ -153,9 +153,12 @@ export async function uploadPhotoAction(patientId: string, visitId: string, _: A
       // 3. Check again under the lock: the visit or count may have changed meanwhile.
       const checked = await checkVisitPhoto(tx, { locationId: loc, appointmentId, photo: { bytes, ...labels } });
       const keys = visitPhotoKeys({ organizationId: shell.organization.organization_id, locationId: loc, patientId: checked.visit.patientId, photoId });
-      await store!.put(keys.original, photo.original, "image/jpeg");
+      // In the database (postgres driver) the files join this transaction, so
+      // a failure below rolls them back with the row.
+      const files = await fileStore(tx);
+      await files.put(keys.original, photo.original, "image/jpeg");
       stored.push(keys.original);
-      await store!.put(keys.thumb, photo.thumb, "image/jpeg");
+      await files.put(keys.thumb, photo.thumb, "image/jpeg");
       stored.push(keys.thumb);
       // 4. The row. A duplicate image keeps the first copy; the new files are removed below.
       return recordVisitPhoto(tx, {
@@ -220,7 +223,9 @@ export async function tidyNoteAction(visitId: string, kind: string, text: string
 export async function readPrescriptionAction(text: string): Promise<AiDraftResult<ParsedPrescription>> {
   try {
     const { shell } = await allowed("records.prescribe");
+    console.log('shell', shell)
     const input = aiInput(text);
+    console.log('input',input)
     limited(shell.access.staffUserId);
     const read = await readPrescriptionLine(input);
     if (!read) return { ok: false, error: "Couldn't read that line. Fill in the fields below." };

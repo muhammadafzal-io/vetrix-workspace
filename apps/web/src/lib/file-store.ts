@@ -1,16 +1,21 @@
 // Private file storage for visit photos. Files are never public: they are
 // read back only through a route that checks the person's permission
-// (app/api/visit-photos/[id]/route.ts). Two drivers behind one interface:
-//   local: apps/web/.storage on this machine (development; gitignored)
-//   gcs:   a private Google Cloud Storage bucket (staging and production)
+// (app/api/visit-photos/[id]/route.ts). Three drivers behind one interface:
+//   postgres: the clinic's own Neon database, table stored_files (the default
+//             in every environment, decided 30 Nov 2026)
+//   local:    apps/web/.storage on this machine (development; gitignored)
+//   gcs:      a private Google Cloud Storage bucket
+// Each organization has its own database, so the store is asked for with the
+// database to use: fileStore(shell.clinic), or a transaction, so the file and
+// its visit_photos row are saved (or rolled back) together.
 import "server-only";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { RuleViolationError } from "@vetrix/domain";
+import { getStoredFile, putStoredFile, removeStoredFile, type SqlClient } from "@vetrix/db/runtime";
 import { getEnv } from "./env";
 
 export interface FileStore {
-  readonly driver: "local" | "gcs";
+  readonly driver: "postgres" | "local" | "gcs";
   put(key: string, bytes: Buffer, contentType: string): Promise<void>;
   /** null when the file is missing. */
   get(key: string): Promise<Buffer | null>;
@@ -81,16 +86,28 @@ async function gcsStore(bucketName: string, credentialsBase64: string | undefine
   };
 }
 
-let cached: Promise<FileStore> | undefined;
+/** Exported for tests; the app uses fileStore(db). */
+export function postgresFileStore(db: SqlClient): FileStore {
+  return {
+    driver: "postgres",
+    put: (key, bytes, contentType) => putStoredFile(db, { key: checkKey(key), bytes, contentType }),
+    get: (key) => getStoredFile(db, checkKey(key)),
+    remove: (key) => removeStoredFile(db, checkKey(key)),
+  };
+}
 
-/** The configured store. Throws a message staff can read when none is set up. */
-export function fileStore(): Promise<FileStore> {
+let cachedGcs: Promise<FileStore> | undefined;
+
+/**
+ * The configured store, for this clinic's database (a pool or a transaction).
+ * Only the postgres driver uses `db`; local and gcs ignore it.
+ */
+export async function fileStore(db: SqlClient): Promise<FileStore> {
   const env = getEnv();
-  const driver = env.FILE_STORAGE ?? (env.NODE_ENV === "production" ? undefined : "local");
-  if (!driver) {
-    return Promise.reject(new RuleViolationError("files.not_configured", "Photo storage is not set up yet, so photos can't be uploaded. Notes and prescriptions still work."));
-  }
-  cached ??= driver === "gcs" ? gcsStore(env.GCS_BUCKET!, env.GCS_CREDENTIALS_BASE64) : Promise.resolve(localFileStore());
-  cached.catch(() => (cached = undefined));
-  return cached;
+  const driver = env.FILE_STORAGE ?? "postgres";
+  if (driver === "postgres") return postgresFileStore(db);
+  if (driver === "local") return localFileStore();
+  cachedGcs ??= gcsStore(env.GCS_BUCKET!, env.GCS_CREDENTIALS_BASE64);
+  cachedGcs.catch(() => (cachedGcs = undefined));
+  return cachedGcs;
 }

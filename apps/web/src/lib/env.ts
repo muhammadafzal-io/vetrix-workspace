@@ -88,11 +88,11 @@ export const envSchema = z
       .transform((v) => (v ? v : undefined))
       .refine((v) => v === undefined || Buffer.from(v, "base64").length === 32, "Must be 32 random bytes, base64 (openssl rand -base64 32)"),
     SENTRY_DSN: optional,
-    // Where visit photos are stored (lib/file-store.ts). "local": a folder on
-    // this machine (development only; serverless disks are wiped). "gcs": a
-    // private Google Cloud Storage bucket. Unset: local in development; in
-    // production, photo uploads are refused until gcs is set up.
-    FILE_STORAGE: z.enum(["local", "gcs"]).optional(),
+    // Where visit photos are stored (lib/file-store.ts). "postgres" (the
+    // default, decided 30 Nov 2026): the clinic's own Neon database, table
+    // stored_files. "local": a folder on this machine (development only;
+    // serverless disks are wiped). "gcs": a private Google Cloud Storage bucket.
+    FILE_STORAGE: z.enum(["postgres", "local", "gcs"]).optional(),
     GCS_BUCKET: optional,
     // A service account key (JSON), base64-encoded, with Storage Object Admin
     // on that bucket only. Not needed on Cloud Run, which uses its own account.
@@ -124,7 +124,7 @@ export const envSchema = z
       ctx.addIssue({ code: "custom", path: ["GCS_BUCKET"], message: "Required when FILE_STORAGE is gcs" });
     }
     if (env.FILE_STORAGE === "local" && env.NODE_ENV === "production") {
-      ctx.addIssue({ code: "custom", path: ["FILE_STORAGE"], message: "local storage is for development only: use gcs in production" });
+      ctx.addIssue({ code: "custom", path: ["FILE_STORAGE"], message: "local storage is for development only: use postgres or gcs in production" });
     }
     // A key without a model would fail on the first call.
     if (env.OPENAI_API_KEY && !env.OPENAI_TEXT_MODEL) {

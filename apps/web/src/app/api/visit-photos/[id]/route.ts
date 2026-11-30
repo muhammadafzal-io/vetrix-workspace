@@ -1,6 +1,6 @@
 // Serves one visit photo (or its thumbnail with ?size=thumb) to signed-in
 // staff with records.view at the active location. Photos have no public
-// link: the bucket is private and every view passes this check. Anyone else
+// link: they live in the clinic database and every view passes this check. Anyone else
 // gets 404, so the route does not even confirm a photo exists.
 import { NextResponse, type NextRequest } from "next/server";
 import { visitPhotoFile } from "@vetrix/db/runtime";
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   const photo = await visitPhotoFile(shell.clinic, shell.location.id, id);
   if (!photo) return notFound();
   try {
-    const bytes = await (await fileStore()).get(request.nextUrl.searchParams.get("size") === "thumb" ? photo.thumbKey : photo.storageKey);
+    const bytes = await (await fileStore(shell.clinic)).get(request.nextUrl.searchParams.get("size") === "thumb" ? photo.thumbKey : photo.storageKey);
     if (!bytes) return notFound();
     return new NextResponse(new Uint8Array(bytes), {
       headers: {
