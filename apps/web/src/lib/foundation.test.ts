@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { getMessagingMode, parseEnv } from "./env";
+import { dictationMode, getMessagingMode, parseEnv } from "./env";
 import { createLogger } from "./logger";
 
 const base = {
@@ -9,6 +9,21 @@ const base = {
 const prodEmail = { SENDGRID_API_KEY: "sg", EMAIL_FROM: "desk@example.com", JOBS_SECRET: "j".repeat(32) };
 
 describe("environment config", () => {
+  it("dictation: test data only in development, off in production unless set", () => {
+    expect(dictationMode(parseEnv(base))).toBe("test");
+    const prod = { ...base, ...prodEmail, NODE_ENV: "production", MESSAGING_MODE: "sandbox" };
+    expect(dictationMode(parseEnv(prod))).toBe("off");
+    expect(dictationMode(parseEnv({ ...prod, VISIT_DICTATION: "on" }))).toBe("on");
+    expect(dictationMode(parseEnv({ ...base, VISIT_DICTATION: "off" }))).toBe("off");
+    expect(() => parseEnv({ ...base, VISIT_DICTATION: "yes" })).toThrow(/VISIT_DICTATION/);
+  });
+
+  it("logs AI text only when asked, and never in production", () => {
+    expect(parseEnv({ ...base, LOG_AI_TEXT: "1" }).LOG_AI_TEXT).toBe("1");
+    const prod = { ...base, ...prodEmail, NODE_ENV: "production", MESSAGING_MODE: "sandbox" };
+    expect(() => parseEnv({ ...prod, LOG_AI_TEXT: "1" })).toThrow(/LOG_AI_TEXT/);
+  });
+
   it("defaults to sandbox outside production", () => {
     expect(parseEnv(base).MESSAGING_MODE).toBe("sandbox");
   });

@@ -4,11 +4,13 @@
 // a reason), edits are audited with the old text, and the AI front desk
 // never reads them. Pure rules only; storage is in @vetrix/db.
 import { RuleViolationError, ValidationError } from "./errors";
+import { trace } from "./trace";
 
 /** Visits that accept records: the pet is here or has been seen. */
 export const RECORDABLE_VISIT_STATUSES = ["checked_in", "in_progress", "completed"] as const;
 
 export function assertVisitAcceptsRecords(status: string): void {
+  trace("domain", "visit-records.ts › assertVisitAcceptsRecords", `→ status "${status}" (allowed: ${RECORDABLE_VISIT_STATUSES.join(", ")})`);
   if (!(RECORDABLE_VISIT_STATUSES as readonly string[]).includes(status)) {
     throw new RuleViolationError(
       "visit_record.status",
@@ -61,6 +63,7 @@ function isRealDate(value: string): boolean {
 
 /** `today` is the clinic's date (YYYY-MM-DD). */
 export function validateVisitEntry(input: VisitEntryInput, today: string): ValidVisitEntry {
+  trace("domain", "visit-records.ts › validateVisitEntry", `→ kind ${input.kind}, ${(input.body ?? "").length} chars, follow-up "${input.followUpOn ?? ""}", clinic today ${today}`);
   const kind = input.kind as VisitEntryKind;
   if (!(VISIT_ENTRY_KINDS as readonly string[]).includes(kind)) {
     throw new ValidationError("Choose note or recommendation.", { field: "kind" });

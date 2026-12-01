@@ -5,7 +5,7 @@
 // is checked again on the server in @vetrix/domain.
 import { useActionState, useEffect, useState, useTransition } from "react";
 import { CheckCircle2, ImagePlus, Loader2, Pencil, Sparkles, Trash2, Wand2, X } from "lucide-react";
-import { PRESCRIPTION_ROUTE_LABEL, PRESCRIPTION_ROUTES, VISIT_AI_MAX_INPUT, VISIT_PHOTO_LIMITS, VISIT_RECORD_LIMITS, type ParsedPrescription } from "@vetrix/domain";
+import { appendDictation, PRESCRIPTION_ROUTE_LABEL, PRESCRIPTION_ROUTES, VISIT_AI_MAX_INPUT, VISIT_PHOTO_LIMITS, VISIT_RECORD_LIMITS, type ParsedPrescription } from "@vetrix/domain";
 import { FormField } from "@/components/patterns/form-field";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -16,6 +16,8 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ActionResult } from "@/lib/action-result";
 import { cn } from "@/lib/utils";
 import { fieldError, FormError, SubmitButton } from "@/features/clients/form-bits";
+import { DictateButton, type DictateFn } from "./dictate-button";
+import { dictationLog } from "./dictation-debug";
 
 type Action = (state: ActionResult | null, form: FormData) => Promise<ActionResult>;
 type AiDraft<T> = { ok: true; draft: T; source: "ai" | "sandbox" } | { ok: false; error: string };
@@ -40,11 +42,30 @@ function Saved({ state }: { state: ActionResult | null }) {
 
 // ---------- Notes and recommendations ----------
 
-export function EntryForm({ action, today, tidy }: { action: Action; today: string; tidy?: TidyFn }) {
+export function EntryForm({
+  action,
+  today,
+  tidy,
+  dictation,
+}: {
+  action: Action;
+  today: string;
+  tidy?: TidyFn;
+  /** Shown only when dictation is switched on and the person may write records. */
+  dictation?: { dictate: DictateFn; testOnly: boolean };
+}) {
   const [state, formAction] = useActionState(action, null);
   const [kind, setKind] = useState(valueOf(state, "kind") ?? "note");
   return (
-    <form key={JSON.stringify(state)} action={formAction} className="grid gap-3">
+    <form
+      key={JSON.stringify(state)}
+      action={formAction}
+      onSubmit={(e) => {
+        const f = new FormData(e.currentTarget);
+        dictationLog(`EntryForm submit → addEntryAction (server): kind ${f.get("kind")}, ${String(f.get("body") ?? "").length} chars, dictated=${f.get("dictated") || "0"}, aiAssisted=${f.get("aiAssisted") || "0"}`);
+      }}
+      className="grid gap-3"
+    >
       <Saved state={state} />
       <FormError state={state} fields={["body", "followUpOn", "kind"]} />
       <fieldset className="flex flex-wrap gap-2">
@@ -62,6 +83,7 @@ export function EntryForm({ action, today, tidy }: { action: Action; today: stri
             field={f}
             kind={kind}
             tidy={tidy}
+            dictation={dictation}
             defaultValue={valueOf(state, "body") ?? ""}
             placeholder={kind === "note" ? "What you saw, what you did. Shorthand is fine." : "What the owner should do at home, when to come back"}
           />
@@ -88,16 +110,19 @@ function TidyableText({
   field,
   kind,
   tidy,
+  dictation,
   defaultValue,
   placeholder,
 }: {
   field: { id: string; "aria-describedby"?: string; "aria-invalid"?: true };
   kind: string;
   tidy?: TidyFn;
+  dictation?: { dictate: DictateFn; testOnly: boolean };
   defaultValue: string;
   placeholder?: string;
 }) {
   const [value, setValue] = useState(defaultValue);
+  const [dictated, setDictated] = useState(false);
   const [draft, setDraft] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [used, setUsed] = useState(false);
@@ -122,6 +147,21 @@ function TidyableText({
         className="min-h-28"
       />
       <input type="hidden" name="aiAssisted" value={used ? "1" : ""} />
+      <input type="hidden" name="dictated" value={dictated ? "1" : ""} />
+      {dictation && (
+        <DictateButton
+          dictate={dictation.dictate}
+          testOnly={dictation.testOnly}
+          onText={(text) => {
+            setValue((v) => {
+              const next = appendDictation(v, text, VISIT_RECORD_LIMITS.entryChars);
+              dictationLog(`TidyableText onText → appendDictation: box ${v.length} chars + dictated ${text.length} chars → ${next.length} chars; hidden field dictated=1`);
+              return next;
+            });
+            setDictated(true);
+          }}
+        />
+      )}
       {tidy && (
         <div className="flex flex-wrap items-center gap-2">
           <Button type="button" variant="outline" size="sm" disabled={busy || !value.trim() || value.length > VISIT_AI_MAX_INPUT} onClick={ask}>

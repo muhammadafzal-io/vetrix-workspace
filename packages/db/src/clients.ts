@@ -13,6 +13,7 @@ import {
   type TemperamentFlag,
   type ValidClient,
   type ValidPatient,
+  trace,
 } from "@vetrix/domain";
 import type { SqlClient } from "./sql-client";
 
@@ -32,11 +33,14 @@ export async function withTransaction<T>(pool: TransactionPool, fn: (tx: SqlClie
   const tx = await pool.connect();
   try {
     await tx.query("BEGIN");
+    trace("db", "db/clients.ts › withTransaction", "→ BEGIN (everything below saves together or not at all)");
     const result = await fn(tx);
     await tx.query("COMMIT");
+    trace("db", "db/clients.ts › withTransaction", "← COMMIT");
     return result;
   } catch (error) {
     await tx.query("ROLLBACK").catch(() => undefined);
+    trace("db", "db/clients.ts › withTransaction", `✗ ROLLBACK (${(error as Error).name}): nothing was saved`);
     throw error;
   } finally {
     tx.release();
@@ -47,6 +51,7 @@ export async function writeAudit(
   db: SqlClient,
   entry: { locationId: string; actor: Actor; action: string; entityType: string; entityId: string; changes?: Record<string, unknown> },
 ): Promise<void> {
+  trace("db", "db/clients.ts › writeAudit", `→ INSERT audit_logs: ${entry.action} on ${entry.entityType} ${entry.entityId.slice(0, 8)}, changes ${JSON.stringify(entry.changes ?? {})}`);
   await db.query(
     `INSERT INTO audit_logs (location_id, actor_type, actor_id, action, entity_type, entity_id, changes)
      VALUES ($1, $2, $3, $4, $5, $6, $7)`,

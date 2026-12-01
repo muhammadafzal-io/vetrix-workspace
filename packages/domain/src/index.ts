@@ -28,3 +28,4 @@ export * from "./patient-history";
 export * from "./campaigns";
 export * from "./visit-records";
 export * from "./visit-records-ai";
+export * from "./visit-dictation";

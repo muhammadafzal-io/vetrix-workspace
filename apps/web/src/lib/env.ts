@@ -1,6 +1,7 @@
 // Server-side configuration, checked once on first use. A missing or
 // malformed value fails loudly at startup instead of halfway through a call.
 // Never import this file from a client component.
+import type { DictationMode } from "@vetrix/domain";
 import { z } from "zod";
 
 const optional = z
@@ -59,6 +60,11 @@ export const envSchema = z
     OPENAI_TEXT_MODEL: optional,
     /** Realtime speech model for live calls (voice service). */
     OPENAI_REALTIME_MODEL: optional,
+    // Speech-to-text for dictation on visit records. Unset: gpt-4o-transcribe.
+    OPENAI_TRANSCRIBE_MODEL: optional,
+    // Development only: "1" also logs what the AI returned for dictation (the
+    // words). Refused in production: transcripts are clinical records.
+    LOG_AI_TEXT: z.enum(["0", "1"]).optional(),
     // Sign-in page: "Call us" in the sample clinic's booking widget dials this
     // number (the clinic's Twilio number, any format).
     PUBLIC_CALL_NUMBER: optional,
@@ -93,6 +99,11 @@ export const envSchema = z
     // stored_files. "local": a folder on this machine (development only;
     // serverless disks are wiped). "gcs": a private Google Cloud Storage bucket.
     FILE_STORAGE: z.enum(["postgres", "local", "gcs"]).optional(),
+    // Dictation on visit records (lib/env.ts › dictationMode). "off": hidden.
+    // "test": shown with a "test data only" banner (decided 1 Dec 2026: only
+    // made-up details until the OpenAI data-processing terms are confirmed).
+    // "on": after that sign-off. Unset: test in development, off in production.
+    VISIT_DICTATION: z.enum(["off", "test", "on"]).optional(),
     GCS_BUCKET: optional,
     // A service account key (JSON), base64-encoded, with Storage Object Admin
     // on that bucket only. Not needed on Cloud Run, which uses its own account.
@@ -119,6 +130,9 @@ export const envSchema = z
       if (!env.JOBS_SECRET || env.JOBS_SECRET.length < 32) {
         ctx.addIssue({ code: "custom", path: ["JOBS_SECRET"], message: "Required in production: at least 32 random characters" });
       }
+    }
+    if (env.LOG_AI_TEXT === "1" && env.NODE_ENV === "production") {
+      ctx.addIssue({ code: "custom", path: ["LOG_AI_TEXT"], message: "Development only: AI text is never logged in production" });
     }
     if (env.FILE_STORAGE === "gcs" && !env.GCS_BUCKET) {
       ctx.addIssue({ code: "custom", path: ["GCS_BUCKET"], message: "Required when FILE_STORAGE is gcs" });
@@ -173,6 +187,11 @@ export function parseEnv(source: Record<string, string | undefined>): Env {
  */
 export function getMessagingMode(source: Record<string, string | undefined> = process.env): MessagingMode {
   return source.MESSAGING_MODE === "live" ? "live" : "sandbox";
+}
+
+/** Whether dictation is offered, and with the test-data banner. */
+export function dictationMode(env: Pick<Env, "VISIT_DICTATION" | "NODE_ENV">): DictationMode {
+  return env.VISIT_DICTATION ?? (env.NODE_ENV === "production" ? "off" : "test");
 }
 
 let cached: Env | undefined;

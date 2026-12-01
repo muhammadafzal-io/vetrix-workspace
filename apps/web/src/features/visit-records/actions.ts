@@ -7,7 +7,20 @@
 // files are removed again.
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
-import { ForbiddenError, RuleViolationError, ValidationError, VISIT_AI_MAX_INPUT, visitPhotoKeys, type ParsedPrescription, type Permission } from "@vetrix/domain";
+import {
+  assertVisitAcceptsRecords,
+  checkDictationBytes,
+  checkDictationUpload,
+  DICTATION_LIMITS,
+  ForbiddenError,
+  RuleViolationError,
+  ValidationError,
+  VISIT_AI_MAX_INPUT,
+  trace,
+  visitPhotoKeys,
+  type ParsedPrescription,
+  type Permission,
+} from "@vetrix/domain";
 import {
   addPrescription,
   addVisitEntry,
@@ -20,8 +33,9 @@ import {
   type Actor,
 } from "@vetrix/db/runtime";
 import { formValues, toActionError, type ActionResult } from "@/lib/action-result";
-import { readPrescriptionLine, tidyVisitNote } from "@/lib/ai";
+import { readPrescriptionLine, tidyVisitNote, transcribeAudio } from "@/lib/ai";
 import { createLimiter } from "@/lib/rate-limit";
+import { dictationMode, getEnv } from "@/lib/env";
 import { fileStore } from "@/lib/file-store";
 import { logger } from "@/lib/logger";
 import { processVisitPhoto } from "@/lib/photo-processing";
@@ -30,7 +44,9 @@ import { requireShell } from "@/lib/session";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function allowed(permission: Permission) {
+  trace("action", "visit-records/actions.ts › allowed", `→ who is this, and may they "${permission}" at the active location?`);
   const shell = await requireShell();
+  trace("action", "visit-records/actions.ts › allowed", `← ${shell.permissions.has(permission) ? "yes" : "no → ForbiddenError"}`);
   if (!shell.permissions.has(permission)) throw new ForbiddenError();
   const actor: Actor = { type: "staff", id: shell.access.staffUserId };
   return { shell, actor };
@@ -44,13 +60,17 @@ function id(value: string): string {
 const str = (f: FormData, key: string) => String(f.get(key) ?? "");
 /** Set by the form when staff used an AI draft; recorded in the audit log. */
 const aiAssisted = (f: FormData) => f.get("aiAssisted") === "1";
+/** Set by the form when the text came from dictation; recorded in the audit log. */
+const dictated = (f: FormData) => f.get("dictated") === "1";
 
 function refresh(patientId: string, visitId: string) {
+  trace("action", "visit-records/actions.ts › refresh", "→ revalidatePath: the visit page and pet page re-render with the new record");
   revalidatePath(`/patients/${patientId}/visits/${visitId}`);
   revalidatePath(`/patients/${patientId}`);
 }
 
 export async function addEntryAction(patientId: string, visitId: string, _: ActionResult | null, f: FormData): Promise<ActionResult> {
+  trace("action", "visit-records/actions.ts › addEntryAction", `→ Save pressed: kind ${str(f, "kind")}, ${str(f, "body").length} chars, aiAssisted ${aiAssisted(f)}, dictated ${dictated(f)}`);
   try {
     const { shell, actor } = await allowed("records.write");
     await withTransaction(shell.clinic, (tx) =>
@@ -60,6 +80,7 @@ export async function addEntryAction(patientId: string, visitId: string, _: Acti
         actor,
         entry: { kind: str(f, "kind"), body: str(f, "body"), followUpOn: str(f, "followUpOn") },
         aiAssisted: aiAssisted(f),
+        dictated: dictated(f),
       }),
     );
   } catch (error) {
@@ -223,9 +244,7 @@ export async function tidyNoteAction(visitId: string, kind: string, text: string
 export async function readPrescriptionAction(text: string): Promise<AiDraftResult<ParsedPrescription>> {
   try {
     const { shell } = await allowed("records.prescribe");
-    console.log('shell', shell)
     const input = aiInput(text);
-    console.log('input',input)
     limited(shell.access.staffUserId);
     const read = await readPrescriptionLine(input);
     if (!read) return { ok: false, error: "Couldn't read that line. Fill in the fields below." };
@@ -233,5 +252,83 @@ export async function readPrescriptionAction(text: string): Promise<AiDraftResul
   } catch (error) {
     const r = toActionError(error);
     return { ok: false, error: r.ok ? "Something went wrong." : r.error };
+  }
+}
+
+// ---------- Dictation (Modules 1 and 2: recording, upload, speech to text) ----------
+//
+// The recording arrives as a file in the form, is checked, turned into text,
+// and dropped when this function returns: it is never written to disk, the
+// database or the logs. Nothing is saved here: the text goes into the note
+// box and the doctor saves it (or not) with the normal Save button.
+
+const dictationLimiter = createLimiter({ limit: DICTATION_LIMITS.perPersonLimit, windowMs: DICTATION_LIMITS.perPersonWindowMs });
+
+export type DictationResult =
+  | { ok: true; dictationId: string; text: string; seconds: number }
+  /** retry: whether sending the same recording again could work. */
+  | { ok: false; dictationId: string; error: string; retry: boolean };
+
+const TRANSCRIBE_FAILURE: Record<"unavailable" | "unclear" | "failed", { error: string; retry: boolean }> = {
+  unavailable: { error: "Dictation needs the AI key, so it isn't available here. Type the note instead.", retry: false },
+  unclear: { error: "No words could be made out. Try dictating again, a little closer to the microphone.", retry: false },
+  failed: { error: "Speech to text didn't answer.", retry: true },
+};
+
+export async function transcribeDictationAction(visitId: string, f: FormData): Promise<DictationResult> {
+  // One id per dictation, in every log line and in the answer, so a problem
+  // seen in the browser can be found in the server logs.
+  const dictationId = randomUUID();
+  let log = logger.child({ dictationId });
+  const where = "visit-records/actions.ts › transcribeDictationAction";
+  const started = Date.now();
+  trace("action", where, `→ dictation ${dictationId.slice(0, 8)} for visit ${visitId.slice(0, 8)} (server action called by the Dictate button)`);
+  try {
+    // 1. Signed in, and allowed to write records at the active location.
+    const { shell } = await allowed("records.write");
+    log = log.child({ visitId, staffUserId: shell.access.staffUserId });
+    trace("action", where, `1. signed in as staff ${shell.access.staffUserId.slice(0, 8)}, has records.write at ${shell.location.name}`);
+    // 2. The feature is switched on for this environment.
+    if (dictationMode(getEnv()) === "off") throw new RuleViolationError("dictation.off", "Dictation isn't switched on.");
+    trace("action", where, `2. VISIT_DICTATION = ${dictationMode(getEnv())}`);
+    // 3. Not too often (each recording costs money to transcribe).
+    if (!dictationLimiter.take(shell.access.staffUserId)) {
+      throw new RuleViolationError("dictation.rate_limit", "That's a lot of dictation. Wait a few minutes and try again.");
+    }
+    trace("action", where, `3. rate limit ok (${DICTATION_LIMITS.perPersonLimit} per ${DICTATION_LIMITS.perPersonWindowMs / 60_000} min per person)`);
+    // 4. A visit at this location that accepts records (checked in, not cancelled).
+    const visit = await getVisitHeader(shell.clinic, shell.location.id, id(visitId));
+    trace("db", "db/visit-records.ts › getVisitHeader", `4. visit found at this location: status ${visit.status}, species ${visit.species}`);
+    assertVisitAcceptsRecords(visit.status);
+    trace("domain", "visit-records.ts › assertVisitAcceptsRecords", `   status ${visit.status} accepts records`);
+    // 5. Type, size and length, before the contents are read.
+    const file = f.get("audio");
+    if (!(file instanceof File)) throw new ValidationError("No recording was received. Try again.", { field: "audio" });
+    const durationMs = Number(f.get("durationMs"));
+    trace("action", where, `5. form file: name ${file.name}, type "${file.type}", ${file.size} bytes; durationMs ${durationMs}`);
+    const claimed = checkDictationUpload({ contentType: file.type, size: file.size, durationMs });
+    trace("domain", "visit-dictation.ts › checkDictationUpload", `   type → ${claimed}; size and length within limits`);
+    // 6. The file's own first bytes must match its label.
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const format = checkDictationBytes(claimed, bytes);
+    trace("domain", "visit-dictation.ts › checkDictationBytes", `6. first bytes ${[...bytes.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join(" ")} → really ${format}`);
+    const seconds = Math.round(durationMs / 1000);
+    // 7. Speech to text: only the audio is sent (no names, no prompt).
+    trace("action", where, "7. speech to text (only the audio is sent)");
+    const words = await transcribeAudio({ bytes, format }, log);
+    if (!words.ok) {
+      trace("action", where, `← failed: ${words.reason} (retry ${TRANSCRIBE_FAILURE[words.reason].retry ? "allowed" : "not useful"}) in ${Date.now() - started} ms`);
+      return { ok: false, dictationId, ...TRANSCRIBE_FAILURE[words.reason] };
+    }
+    trace("action", where, `← ${words.text.length} chars back to the browser as a draft, ${Date.now() - started} ms in total; audio dropped`);
+    return { ok: true, dictationId, text: words.text, seconds };
+  } catch (error) {
+    const r = toActionError(error);
+    // Only the kind of problem: never the recording or anything said in it.
+    const e = error as { name?: string; code?: string; ruleId?: string };
+    log.warn("dictation refused", { reason: e.name ?? "unknown", code: e.code, rule: e.ruleId });
+    trace("action", where, `✗ refused: ${e.name ?? "unknown"}${e.ruleId ? ` (${e.ruleId})` : ""} after ${Date.now() - started} ms`);
+    // Waiting can fix the rate limit; a bad file or a closed visit stays bad.
+    return { ok: false, dictationId, error: r.ok ? "Something went wrong." : r.error, retry: e.ruleId === "dictation.rate_limit" || !e.code };
   }
 }

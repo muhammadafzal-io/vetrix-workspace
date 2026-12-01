@@ -6,14 +6,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ClipboardList, ImageIcon, Pill, ShieldAlert } from "lucide-react";
-import { PRESCRIPTION_ROUTE_LABEL, VISIT_ENTRY_LABEL, VISIT_RECORD_LIMITS, type PrescriptionRoute } from "@vetrix/domain";
+import { PRESCRIPTION_ROUTE_LABEL, trace, VISIT_ENTRY_LABEL, VISIT_RECORD_LIMITS, type PrescriptionRoute } from "@vetrix/domain";
 import { loadVisitRecord, type VisitEntryRow } from "@vetrix/db/runtime";
 import { Panel } from "@/components/patterns/detail-list";
 import { PageHeader } from "@/components/patterns/page-header";
 import { Badge } from "@/components/ui/badge";
 import { assertId, orNotFound, requirePage } from "@/features/clients/access";
-import { addEntryAction, addPrescriptionAction, editEntryAction, readPrescriptionAction, tidyNoteAction, uploadPhotoAction, voidRecordAction } from "@/features/visit-records/actions";
-import { aiMode } from "@/lib/ai";
+import { addEntryAction, addPrescriptionAction, editEntryAction, readPrescriptionAction, tidyNoteAction, transcribeDictationAction, uploadPhotoAction, voidRecordAction } from "@/features/visit-records/actions";
+import { dictationMode, getEnv } from "@/lib/env";
+import { aiMode, transcriptionAvailable } from "@/lib/ai";
 import { EntryEdit, EntryForm, PhotoUpload, PrescriptionForm, RemoveRecord } from "@/features/visit-records/record-forms";
 import { clinicToday, formatDate } from "@/lib/clinic-date";
 import { cn } from "@/lib/utils";
@@ -64,6 +65,12 @@ export default async function VisitRecordPage({
   const self = `/patients/${patientId}/visits/${appointmentId}`;
   // "Tidy with AI" needs the OpenAI key; quick prescription entry also works with Sandbox rules.
   const tidy = aiMode() === "openai" ? tidyNoteAction.bind(null, appointmentId) : undefined;
+  // Dictation: off, or on with a "test data only" banner until the OpenAI
+  // data-processing terms are confirmed (decided 1 Dec 2026).
+  const dictating = dictationMode(getEnv());
+  // Shown only with an OpenAI key: there is no sandbox speech to text (no made-up words in clinical notes).
+  const dictation = dictating !== "off" && transcriptionAvailable() ? { dictate: transcribeDictationAction.bind(null, appointmentId), testOnly: dictating === "test" } : undefined;
+  trace("page", "visits/[visitId]/page.tsx › VisitRecordPage", `dictation: VISIT_DICTATION=${dictating}, OpenAI key ${transcriptionAvailable() ? "set" : "missing"}, may write ${canWrite} → Dictate button ${dictation && canWrite ? "shown" : "hidden"}`);
   const defaultDoctor = record.doctors.some((d) => d.id === visit.providerId) ? visit.providerId : null;
 
   return (
@@ -142,7 +149,7 @@ export default async function VisitRecordPage({
             )}
             {canWrite && (
               <div className="border-t pt-4">
-                <EntryForm action={addEntryAction.bind(null, patientId, appointmentId)} today={today} tidy={tidy} />
+                <EntryForm action={addEntryAction.bind(null, patientId, appointmentId)} today={today} tidy={tidy} dictation={dictation} />
               </div>
             )}
           </Panel>

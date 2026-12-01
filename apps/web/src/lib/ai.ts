@@ -6,6 +6,10 @@
 // Without a key, the scripted sandbox AI answers. No code change either way.
 import "server-only";
 import {
+  acceptTranscript,
+  DICTATION_FILE_EXTENSION,
+  VISIT_RECORD_LIMITS,
+  type DictationFormat,
   acceptParsedPrescription,
   acceptTidiedNote,
   buildPrescriptionParsePrompt,
@@ -324,4 +328,94 @@ export async function readPrescriptionLine(text: string, fetchImpl: typeof fetch
   }
   const fields = sandboxParsePrescription(text);
   return fields ? { fields, source: "sandbox" } : null;
+}
+
+// ---------- Speech to text (dictation, Module 2) ----------
+
+const TRANSCRIBE_TIMEOUT_MS = 60_000;
+const TRANSCRIBE_RETRY_WAIT_MS = 1_000;
+export const DEFAULT_TRANSCRIBE_MODEL = "gpt-4o-transcribe";
+
+export type TranscribeResult =
+  | { ok: true; text: string }
+  /** unavailable: no key; unclear: nothing understood or bad audio; failed: the service did not answer. */
+  | { ok: false; reason: "unavailable" | "unclear" | "failed" };
+
+/** Speech to text is offered when there is an OpenAI key (the text model is not needed). */
+export function transcriptionAvailable(env: Pick<Env, "OPENAI_API_KEY"> = getEnv()): boolean {
+  return Boolean(env.OPENAI_API_KEY);
+}
+
+/**
+ * Sends one recording to OpenAI's speech-to-text and returns the words.
+ * Only the audio is sent: no names and no prompt. A veterinary hint made the
+ * model invent clinical-sounding text from silence ("Weight: 55 lb", tested
+ * 1 Dec 2026), and speech was transcribed just as well without it. The
+ * browser also refuses to send recordings with no speech (heardSpeech).
+ * The audio is not kept: these bytes are dropped when this returns.
+ *
+ * Retry: transcribing saves nothing, so sending the same audio again is
+ * safe. A timeout, a network error, 429 (busy) or 5xx is tried once more
+ * after a short wait; any other answer (bad audio, bad key) is final.
+ */
+export async function transcribeAudio(
+  input: { bytes: Uint8Array<ArrayBuffer>; format: DictationFormat },
+  log: Logger = logger,
+  fetchImpl: typeof fetch = fetch,
+  waitMs = TRANSCRIBE_RETRY_WAIT_MS,
+): Promise<TranscribeResult> {
+  const env = getEnv();
+  if (!env.OPENAI_API_KEY) return { ok: false, reason: "unavailable" };
+  const model = env.OPENAI_TRANSCRIBE_MODEL ?? DEFAULT_TRANSCRIBE_MODEL;
+  const type = { webm: "audio/webm", mp4: "audio/mp4", ogg: "audio/ogg", wav: "audio/wav" }[input.format];
+  const showText = env.LOG_AI_TEXT === "1" && env.NODE_ENV !== "production";
+  const where = "lib/ai.ts › transcribeAudio";
+  trace("ai", where, `audio in memory: ${input.bytes.length} bytes, ${input.format} (${type}); model ${model}; timeout ${TRANSCRIBE_TIMEOUT_MS / 1000} s`);
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const form = new FormData();
+    form.set("file", new Blob([input.bytes], { type }), `dictation.${DICTATION_FILE_EXTENSION[input.format]}`);
+    form.set("model", model);
+    form.set("response_format", "json");
+    form.set("language", "en");
+    const started = Date.now();
+    let retryable = false;
+    try {
+      trace("ai", where, `multipart form: file=dictation.${DICTATION_FILE_EXTENSION[input.format]} (${input.bytes.length} bytes), model=${model}, response_format=json, language=en, no prompt`);
+      trace("ai", where, `→ POST api.openai.com/v1/audio/transcriptions (attempt ${attempt} of 2)`);
+      const res = await fetchImpl("https://api.openai.com/v1/audio/transcriptions", {
+        method: "POST",
+        headers: { authorization: `Bearer ${env.OPENAI_API_KEY}` },
+        body: form,
+        signal: AbortSignal.timeout(TRANSCRIBE_TIMEOUT_MS),
+      });
+      trace("ai", where, `← HTTP ${res.status} in ${Date.now() - started} ms (OpenAI processing ${res.headers.get("openai-processing-ms") ?? "?"} ms, request ${res.headers.get("x-request-id") ?? "?"})`);
+      if (res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { text?: unknown; usage?: unknown };
+        trace("ai", where, `response JSON: text ${typeof body.text === "string" ? `${body.text.length} chars` : "missing"}, usage ${JSON.stringify(body.usage ?? null)}`);
+        if (showText) trace("ai", where, `raw text from AI: ${JSON.stringify(body.text)}`);
+        const text = acceptTranscript(body.text, VISIT_RECORD_LIMITS.entryChars);
+        trace("domain", "visit-dictation.ts › acceptTranscript", text ? `cleaned: ${text.length} chars${showText ? ` → ${JSON.stringify(text)}` : ""}` : "no words (silence or noise) → unclear");
+        // Development only (LOG_AI_TEXT=1, refused in production): what the AI returned.
+        if (env.LOG_AI_TEXT === "1" && env.NODE_ENV !== "production") {
+          log.info("transcription text (development only)", { raw: body.text, accepted: text, usage: body.usage });
+        }
+        return text ? { ok: true, text } : { ok: false, reason: "unclear" };
+      }
+      retryable = res.status === 429 || res.status >= 500;
+      trace("ai", where, `refused: HTTP ${res.status} → ${retryable ? "can retry (busy or server error)" : "final (bad audio or key)"}`);
+      log.warn("transcription refused", { model, attempt, status: res.status, ms: Date.now() - started });
+      if (!retryable) return { ok: false, reason: res.status === 400 ? "unclear" : "failed" };
+    } catch (error) {
+      retryable = true; // network error or timeout
+      trace("ai", where, `✗ ${(error as Error).name} after ${Date.now() - started} ms → can retry`);
+      log.warn("transcription unavailable", { model, attempt, error: (error as Error).name, ms: Date.now() - started });
+    }
+    if (retryable && attempt === 1) {
+      log.info("transcription retry", { model, attempt: 2 });
+      trace("ai", where, `waiting ${waitMs} ms, then sending the same audio again (safe: nothing is saved)`);
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
+  }
+  trace("ai", where, "gave up after 2 attempts → failed");
+  return { ok: false, reason: "failed" };
 }

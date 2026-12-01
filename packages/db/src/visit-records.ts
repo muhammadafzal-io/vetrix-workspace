@@ -16,6 +16,7 @@ import {
   type VisitEntryInput,
   type VisitEntryKind,
   type VisitPhotoInput,
+  trace,
 } from "@vetrix/domain";
 import { writeAudit, type Actor } from "./clients";
 import type { SqlClient } from "./sql-client";
@@ -38,7 +39,10 @@ export interface VisitHeader {
 }
 
 async function visitHeader(db: SqlClient, locationId: string, appointmentId: string, lock = false): Promise<VisitHeader> {
+  trace("db", "db/visit-records.ts › visitHeader", `→ SELECT appointments + patients + clients + services + locations WHERE id ${appointmentId.slice(0, 8)} AND location ${locationId.slice(0, 8)}${lock ? " FOR SHARE (locks the visit status until COMMIT)" : ""}`);
+  
   const { rows } = await db.query<{
+    
     id: string; status: string; patient_id: string; patient_name: string; species: string; client_id: string;
     client_name: string; service: string; provider_id: string | null; provider_name: string | null; start_at: Date; visit_date: string; timezone: string;
   }>(
@@ -56,6 +60,7 @@ async function visitHeader(db: SqlClient, locationId: string, appointmentId: str
     [appointmentId, locationId],
   );
   const r = rows[0];
+  trace("db", "db/visit-records.ts › visitHeader", r ? `← found: status ${r.status}, species ${r.species}, visit day ${r.visit_date}` : "← not found at this location → NotFoundError");
   if (!r) throw new NotFoundError("Visit", appointmentId);
   return {
     id: r.id, status: r.status, patientId: r.patient_id, patientName: r.patient_name, species: r.species, clientId: r.client_id,
@@ -65,11 +70,13 @@ async function visitHeader(db: SqlClient, locationId: string, appointmentId: str
 
 /** The visit's header (pet, species, status), checked against the location. */
 export function getVisitHeader(db: SqlClient, locationId: string, appointmentId: string): Promise<VisitHeader> {
+  trace("db", "db/visit-records.ts › getVisitHeader", "→ read the visit (no lock)");
   return visitHeader(db, locationId, appointmentId);
 }
 
 /** Locks the visit against status changes and checks it accepts records. */
 async function recordableVisit(db: SqlClient, locationId: string, appointmentId: string): Promise<VisitHeader> {
+  trace("db", "db/visit-records.ts › recordableVisit", "→ lock the visit and check it accepts records");
   const visit = await visitHeader(db, locationId, appointmentId, true);
   assertVisitAcceptsRecords(visit.status);
   return visit;
@@ -85,6 +92,7 @@ async function clinicToday(db: SqlClient, locationId: string): Promise<string> {
     `SELECT to_char(now() AT TIME ZONE timezone, 'YYYY-MM-DD') AS today FROM locations WHERE id = $1`,
     [locationId],
   );
+  trace("db", "db/visit-records.ts › clinicToday", `← today in the clinic's time zone: ${rows[0]!.today}`);
   return rows[0]!.today;
 }
 
@@ -225,8 +233,9 @@ export async function visitRecordCounts(
 /** Adds a note or recommendation. Run in a transaction. */
 export async function addVisitEntry(
   db: SqlClient,
-  input: { locationId: string; appointmentId: string; entry: VisitEntryInput; actor: Actor; aiAssisted?: boolean },
+  input: { locationId: string; appointmentId: string; entry: VisitEntryInput; actor: Actor; aiAssisted?: boolean; dictated?: boolean },
 ): Promise<{ id: string }> {
+  trace("db", "db/visit-records.ts › addVisitEntry", `→ add ${input.entry.kind} to visit ${input.appointmentId.slice(0, 8)} (aiAssisted ${input.aiAssisted === true}, dictated ${input.dictated === true})`);
   const visit = await recordableVisit(db, input.locationId, input.appointmentId);
   const e = validateVisitEntry(input.entry, await clinicToday(db, input.locationId));
   const { rows } = await db.query<{ id: string }>(
@@ -235,9 +244,10 @@ export async function addVisitEntry(
     [input.locationId, visit.id, visit.patientId, e.kind, e.body, e.followUpOn, staffId(input.actor)],
   );
   const id = rows[0]!.id;
+  trace("db", "db/visit-records.ts › addVisitEntry", `← INSERT visit_entries → id ${id.slice(0, 8)} (${e.body.length} chars)`);
   await writeAudit(db, {
     locationId: input.locationId, actor: input.actor, action: `visit_${e.kind}.added`, entityType: "visit_entry", entityId: id,
-    changes: { appointment_id: visit.id, kind: e.kind, length: e.body.length, follow_up_on: e.followUpOn, ai_assisted: input.aiAssisted === true },
+    changes: { appointment_id: visit.id, kind: e.kind, length: e.body.length, follow_up_on: e.followUpOn, ai_assisted: input.aiAssisted === true, dictated: input.dictated === true },
   });
   return { id };
 }
