@@ -230,3 +230,5 @@ not approved.
 - `apps/voice` (live calls, connections open for minutes) cannot run on Vercel. Its host (Fly.io, Railway, Render…) is decided when it is built.
 - The Dockerfile is unused on Vercel; kept for a possible container host later.
 
+**Addendum (3 Dec 2026):** the account is on Hobby, which refuses deployments with crons more often than once a day. The cron is removed from `apps/web/vercel.json` for now, so scheduled jobs do not run on Vercel. To restore after upgrading to Pro, add `"crons": [{ "path": "/api/jobs/tick", "schedule": "* * * * *" }]`.
+
