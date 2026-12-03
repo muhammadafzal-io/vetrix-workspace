@@ -157,7 +157,7 @@ export function useDictation(send: (recording: Recording) => Promise<{ ok: true 
     const chunks: Blob[] = [];
     let rec: MediaRecorder;
     try {
-      rec = new MediaRecorder(stream.current, { mimeType: type });
+      rec = new MediaRecorder(stream.current, { mimeType: type, audioBitsPerSecond: DICTATION_LIMITS.audioBitsPerSecond });
     } catch {
       releaseMic();
       setError("Recording couldn't start. Try again, or type the note.");

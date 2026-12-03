@@ -1,5 +1,6 @@
-// Scheduler endpoint: Cloud Scheduler calls this every minute with
-// "Authorization: Bearer <JOBS_SECRET>". For every clinic and location it
+// Scheduler endpoint: Vercel Cron calls this every minute (GET, vercel.json)
+// with "Authorization: Bearer <CRON_SECRET>"; any other scheduler may POST
+// with JOBS_SECRET. For every clinic and location it
 // runs whatever is due (daily reminders, the 7 PM fasting check, the 8 PM
 // no-reply tasks). Each job claims its day first, so repeats are harmless.
 import { timingSafeEqual } from "node:crypto";
@@ -12,13 +13,18 @@ import { deliverQueued } from "@/lib/outbound";
 import { tenancy } from "@/lib/tenancy";
 
 export const dynamic = "force-dynamic";
+// Every clinic and location runs in one call; allow up to 5 minutes (Vercel Pro).
+export const maxDuration = 300;
 
 function authorised(request: Request): boolean {
   const env = getEnv();
-  if (!env.JOBS_SECRET) return env.NODE_ENV !== "production"; // local development only
+  const secrets = [env.JOBS_SECRET, env.CRON_SECRET].filter((x): x is string => Boolean(x));
+  if (secrets.length === 0) return env.NODE_ENV !== "production"; // local development only
   const given = Buffer.from(request.headers.get("authorization")?.replace(/^Bearer\s+/i, "") ?? "");
-  const want = Buffer.from(env.JOBS_SECRET);
-  return given.length === want.length && timingSafeEqual(given, want);
+  return secrets.some((secret) => {
+    const want = Buffer.from(secret);
+    return given.length === want.length && timingSafeEqual(given, want);
+  });
 }
 
 const phone = (p: string | null) => {
@@ -78,3 +84,6 @@ export async function POST(request: Request) {
   }
   return Response.json({ ok: true, sandbox, report });
 }
+
+/** Vercel Cron calls with GET. */
+export const GET = POST;

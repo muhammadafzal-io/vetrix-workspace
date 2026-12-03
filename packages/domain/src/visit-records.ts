@@ -206,8 +206,13 @@ export function validatePrescription(input: PrescriptionInput, doctorIds: Readon
 // ---------- Photos ----------
 
 export const VISIT_PHOTO_LIMITS = {
-  /** Size of the file staff upload. */
-  maxUploadBytes: 10 * 1024 * 1024,
+  /**
+   * Largest upload the server accepts. Vercel refuses request bodies over
+   * 4.5 MB, so the browser shrinks bigger photos first (shrinkPhoto).
+   */
+  maxUploadBytes: 4 * 1024 * 1024,
+  /** Largest photo staff may choose; the browser shrinks it to fit maxUploadBytes. */
+  maxChosenBytes: 40 * 1024 * 1024,
   maxPerVisit: 20,
   /** Stored photos are resized to fit this (long edge, px). */
   maxEdge: 2400,
@@ -246,7 +251,7 @@ export interface VisitPhotoInput {
 /** Checks an upload before it is processed. Returns the detected type and the cleaned labels. */
 export function validateVisitPhoto(input: VisitPhotoInput): { type: VisitPhotoType; bodyArea: string | null; caption: string | null } {
   if (input.bytes.length === 0) throw new ValidationError("Choose a photo.", { field: "photo" });
-  if (input.bytes.length > VISIT_PHOTO_LIMITS.maxUploadBytes) throw new ValidationError("Photos can be up to 10 MB.", { field: "photo" });
+  if (input.bytes.length > VISIT_PHOTO_LIMITS.maxUploadBytes) throw new ValidationError("Photos can be up to 4 MB after shrinking. Try a smaller photo.", { field: "photo" });
   const type = detectPhotoType(input.bytes);
   if (!type) throw new ValidationError("Upload a JPEG, PNG or WebP photo.", { field: "photo" });
   if (input.existingCount >= VISIT_PHOTO_LIMITS.maxPerVisit) {

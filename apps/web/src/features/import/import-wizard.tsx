@@ -6,6 +6,7 @@ import { AlertCircle, CheckCircle2, FileSpreadsheet, Loader2, Upload, X } from "
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
+import { formatMb, REQUEST_BODY_MAX_BYTES } from "@/lib/upload-limits";
 import { cn } from "@/lib/utils";
 import { importAction, type ImportState } from "./actions";
 
@@ -86,7 +87,10 @@ export function ImportWizard() {
     setFiles((prev) => ({ ...prev, [key]: f }));
     setVersion((v) => v + 1);
   };
-  const ready = Boolean(files.clients && files.patients);
+  // All files go in one request, which the host caps (REQUEST_BODY_MAX_BYTES).
+  const totalBytes = Object.values(files).reduce((sum, f) => sum + (f?.size ?? 0), 0);
+  const tooBig = totalBytes > REQUEST_BODY_MAX_BYTES;
+  const ready = Boolean(files.clients && files.patients) && !tooBig;
   const done = state.step === "done";
   const stale = state.step === "preview" && previewedVersion !== version;
   const preview = (state.step === "preview" && !stale) || done ? (state as Extract<ImportState, { summary: unknown }>) : null;
@@ -105,6 +109,16 @@ export function ImportWizard() {
             press Import.
           </p>
         </>
+      )}
+
+      {tooBig && !done && (
+        <Alert variant="error">
+          <AlertCircle aria-hidden />
+          <p>
+            These files are {formatMb(totalBytes)} together; the limit is {formatMb(REQUEST_BODY_MAX_BYTES)}. Split the export (for example by client
+            surname) and import it in parts.
+          </p>
+        </Alert>
       )}
 
       {state.step === "error" && (

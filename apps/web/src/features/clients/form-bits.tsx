@@ -26,14 +26,17 @@ export function SubmitButton({
   children,
   pendingText,
   variant,
+  disabled,
 }: {
   children: React.ReactNode;
   pendingText: string;
   variant?: "default" | "destructive";
+  /** Not ready to send yet (e.g. a file is still being prepared). */
+  disabled?: boolean;
 }) {
   const { pending } = useFormStatus();
   return (
-    <Button type="submit" variant={variant} disabled={pending} className="min-w-32">
+    <Button type="submit" variant={variant} disabled={pending || disabled} className="min-w-32">
       {pending && <Loader2 className="animate-spin" aria-hidden />}
       {pending ? pendingText : children}
     </Button>

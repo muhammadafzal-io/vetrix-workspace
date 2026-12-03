@@ -7,9 +7,9 @@ import { ForbiddenError, missingColumns, normalizeRows, parseCsv, planImport, Va
 import { importContext, runImport, withTransaction } from "@vetrix/db/runtime";
 import { toActionError } from "@/lib/action-result";
 import { clinicToday } from "@/lib/clinic-date";
+import { formatMb, REQUEST_BODY_MAX_BYTES } from "@/lib/upload-limits";
 import { requireShell } from "@/lib/session";
 
-const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_ROWS = 50_000;
 const FILES = { clients: "Clients", patients: "Pets", vaccines: "Vaccines" } as const;
 type FileKey = keyof typeof FILES;
@@ -32,7 +32,9 @@ async function readFile(form: FormData, key: FileKey, required: boolean): Promis
     if (required) throw new ValidationError(`Choose the ${FILES[key].toLowerCase()} file.`);
     return [];
   }
-  if (file.size > MAX_BYTES) throw new ValidationError(`The ${FILES[key].toLowerCase()} file is larger than 10 MB. Split it and import in parts.`);
+  if (file.size > REQUEST_BODY_MAX_BYTES) {
+    throw new ValidationError(`The ${FILES[key].toLowerCase()} file is larger than ${formatMb(REQUEST_BODY_MAX_BYTES)}. Split it and import in parts.`);
+  }
   if (!/\.csv$/i.test(file.name)) throw new ValidationError(`The ${FILES[key].toLowerCase()} file must be a .csv file.`);
   let rows: CsvRow[];
   try {

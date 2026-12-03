@@ -29,6 +29,9 @@ import { clinicToday, formatDate } from "@/lib/clinic-date";
 import { cn } from "@/lib/utils";
 
 export const metadata: Metadata = { title: "Visit record · Vetrix" };
+// Server actions on this page (AI note draft up to 45 s, speech to text, photo
+// upload) run under this page's time limit on Vercel.
+export const maxDuration = 60;
 
 function Removed({ row }: { row: { voidedAt: Date | null; voidReason: string | null } }) {
   if (!row.voidedAt) return null;

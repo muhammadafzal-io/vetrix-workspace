@@ -19,6 +19,8 @@ import { fieldError, FormError, SubmitButton } from "@/features/clients/form-bit
 import { DictateButton, type DictateFn } from "./dictate-button";
 import { dictationLog } from "./dictation-debug";
 import { ScribeDraftButton, type ScribeProps } from "./scribe-panel";
+import { shrinkPhoto } from "./shrink-photo";
+import { formatMb } from "@/lib/upload-limits";
 
 type Action = (state: ActionResult | null, form: FormData) => Promise<ActionResult>;
 type AiDraft<T> = { ok: true; draft: T; source: "ai" | "sandbox" } | { ok: false; error: string };
@@ -496,10 +498,16 @@ function QuickRxEntry({ readRx, onRead }: { readRx: ReadRxFn; onRead: (r: { fiel
 export function PhotoUpload({ action }: { action: Action }) {
   const [state, formAction] = useActionState(action, null);
   const [preview, setPreview] = useState<string | null>(null);
-  const [tooBig, setTooBig] = useState(false);
+  // What happened to the chosen photo: shrunk to fit the upload limit, or refused.
+  const [prep, setPrep] = useState<{ state: "idle" | "shrinking" } | { state: "shrunk"; from: number; to: number } | { state: "error"; message: string }>({
+    state: "idle",
+  });
   useEffect(() => () => void (preview && URL.revokeObjectURL(preview)), [preview]);
   useEffect(() => {
-    if (state?.ok) setPreview(null);
+    if (state?.ok) {
+      setPreview(null);
+      setPrep({ state: "idle" });
+    }
   }, [state]);
 
   return (
@@ -508,8 +516,16 @@ export function PhotoUpload({ action }: { action: Action }) {
       <FormError state={state} fields={["photo", "bodyArea", "caption"]} />
       <FormField
         label="Photo"
-        hint={tooBig ? undefined : "JPEG, PNG or WebP, up to 10 MB. Location data from phones is removed."}
-        error={tooBig ? "This photo is over 10 MB." : fieldError(state, "photo")}
+        hint={
+          prep.state === "shrinking"
+            ? "Shrinking the photo for upload…"
+            : prep.state === "shrunk"
+              ? `Shrunk from ${formatMb(prep.from)} to ${formatMb(prep.to)} for upload. Location data from phones is removed.`
+              : prep.state === "error"
+                ? undefined
+                : "JPEG, PNG or WebP. Large phone photos are shrunk before upload. Location data from phones is removed."
+        }
+        error={prep.state === "error" ? prep.message : fieldError(state, "photo")}
       >
         {(f) => (
           <div className="grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)] sm:items-center">
@@ -532,10 +548,30 @@ export function PhotoUpload({ action }: { action: Action }) {
               accept="image/jpeg,image/png,image/webp"
               capture="environment"
               className="text-small file:mr-3 file:rounded-md file:border file:bg-card file:px-3 file:py-1.5 file:text-small file:font-medium"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                setTooBig(Boolean(file && file.size > VISIT_PHOTO_LIMITS.maxUploadBytes));
-                setPreview(file ? URL.createObjectURL(file) : null);
+              onChange={async (e) => {
+                const input = e.currentTarget;
+                const file = input.files?.[0];
+                setPreview(null);
+                if (!file) return setPrep({ state: "idle" });
+                if (file.size > VISIT_PHOTO_LIMITS.maxChosenBytes) {
+                  input.value = "";
+                  return setPrep({ state: "error", message: `This photo is over ${formatMb(VISIT_PHOTO_LIMITS.maxChosenBytes)}.` });
+                }
+                setPrep({ state: "shrinking" });
+                try {
+                  const ready = await shrinkPhoto(file, { maxEdge: VISIT_PHOTO_LIMITS.maxEdge, maxBytes: VISIT_PHOTO_LIMITS.maxUploadBytes });
+                  if (ready !== file) {
+                    // Put the shrunk file in the input so the form sends it instead of the original.
+                    const dt = new DataTransfer();
+                    dt.items.add(ready);
+                    input.files = dt.files;
+                  }
+                  setPrep(ready === file ? { state: "idle" } : { state: "shrunk", from: file.size, to: ready.size });
+                  setPreview(URL.createObjectURL(ready));
+                } catch (error) {
+                  input.value = "";
+                  setPrep({ state: "error", message: error instanceof Error ? error.message : "This photo could not be read. Try another one." });
+                }
               }}
             />
           </div>
@@ -550,7 +586,7 @@ export function PhotoUpload({ action }: { action: Action }) {
         </FormField>
       </div>
       <div>
-        <SubmitButton pendingText="Uploading…">
+        <SubmitButton pendingText="Uploading…" disabled={prep.state === "shrinking"}>
           <ImagePlus aria-hidden /> Upload photo
         </SubmitButton>
       </div>

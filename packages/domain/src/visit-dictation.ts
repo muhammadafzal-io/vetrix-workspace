@@ -11,8 +11,13 @@ import { trace } from "./trace";
 export const DICTATION_LIMITS = {
   /** Longest recording; the browser stops by itself at this point. */
   maxSeconds: 5 * 60,
-  /** The speech-to-text service's own upload limit. */
-  maxBytes: 25 * 1024 * 1024,
+  /**
+   * Largest upload. Vercel refuses request bodies over 4.5 MB; at the
+   * recorder's 64 kbps, 5 minutes is about 2.4 MB.
+   */
+  maxBytes: 4 * 1024 * 1024,
+  /** Recorder bitrate: clear speech for transcription, small uploads. */
+  audioBitsPerSecond: 64_000,
   /** Smaller than this is a click, not speech. */
   minBytes: 1024,
   /** At most this many dictations per person in the window below (cost control). */
@@ -86,7 +91,7 @@ export function checkDictationUpload(input: DictationAudioInput): DictationForma
   if (!Number.isFinite(input.size) || input.size < DICTATION_LIMITS.minBytes) {
     throw new ValidationError("The recording is empty. Check your microphone and try again.", { field: "audio" });
   }
-  if (input.size > DICTATION_LIMITS.maxBytes) throw new ValidationError("The recording is too large (25 MB at most).", { field: "audio" });
+  if (input.size > DICTATION_LIMITS.maxBytes) throw new ValidationError("The recording is too large (4 MB at most).", { field: "audio" });
   // A little leeway: the browser stops at the limit, timers are not exact.
   if (!Number.isFinite(input.durationMs) || input.durationMs <= 0 || input.durationMs > (DICTATION_LIMITS.maxSeconds + 5) * 1000) {
     throw new ValidationError("Recordings can be up to 5 minutes long.", { field: "audio" });

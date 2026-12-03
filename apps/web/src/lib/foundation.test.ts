@@ -55,6 +55,9 @@ describe("environment config", () => {
     expect(() => parseEnv({ ...staging, APP_STAGE: undefined })).toThrow(/RESEND_API_KEY/);
     expect(() => parseEnv({ ...staging, MESSAGING_MODE: "live" })).toThrow(/RESEND_API_KEY/);
     expect(() => parseEnv({ ...staging, JOBS_SECRET: undefined })).toThrow(/JOBS_SECRET/);
+    // Vercel Cron's own secret is enough on its own.
+    expect(() => parseEnv({ ...staging, JOBS_SECRET: undefined, CRON_SECRET: "c".repeat(32) })).not.toThrow();
+    expect(() => parseEnv({ ...staging, JOBS_SECRET: undefined, CRON_SECRET: "short" })).toThrow(/CRON_SECRET/);
   });
 
   it("requires a long session secret and, in production, a working email sender", () => {

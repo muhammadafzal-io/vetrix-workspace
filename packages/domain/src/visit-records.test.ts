@@ -110,9 +110,9 @@ describe("photos", () => {
     expect(() => validateVisitPhoto({ bytes: new Uint8Array(), existingCount: 0 })).toThrow(/Choose a photo/);
     expect(() => validateVisitPhoto({ bytes: new TextEncoder().encode("GIF89a"), existingCount: 0 })).toThrow(/JPEG, PNG or WebP/);
     expect(() => validateVisitPhoto({ bytes: jpeg, existingCount: 20 })).toThrow(RuleViolationError);
-    const big = new Uint8Array(10 * 1024 * 1024 + 1);
+    const big = new Uint8Array(4 * 1024 * 1024 + 1);
     big.set(jpeg);
-    expect(() => validateVisitPhoto({ bytes: big, existingCount: 0 })).toThrow(/10 MB/);
+    expect(() => validateVisitPhoto({ bytes: big, existingCount: 0 })).toThrow(/4 MB/);
   });
   it("keeps the body area and caption", () => {
     expect(validateVisitPhoto({ bytes: jpeg, bodyArea: " Left front paw ", caption: "", existingCount: 3 })).toEqual({

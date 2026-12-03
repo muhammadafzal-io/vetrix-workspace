@@ -211,3 +211,22 @@ not approved.
   ("narrate; start owner statements with 'Owner says…'") and the prompt puts
   owner-reported sentences only in Subjective. Recording whole conversations
   with speaker separation (diarization) is a possible phase 3, not built.
+
+## ADR-T15: Hosting on Vercel instead of GCP Cloud Run — Accepted 3 Dec 2026
+
+**Decision (Muhammad):** the web app is hosted on Vercel only; GCP is not used. This replaces the 12 Nov 2026 Cloud Run decision.
+
+**What changed in code**
+- `apps/web/vercel.json`: region `iad1` (next to Neon `us-east-1`); Vercel Cron calls `/api/jobs/tick` every minute.
+- `/api/jobs/tick`: accepts GET (Vercel Cron) as well as POST, and `CRON_SECRET` (Vercel's name) as well as `JOBS_SECRET`; production needs one of them, 32+ characters. `maxDuration = 300`.
+- Upload limits: Vercel refuses request bodies over 4.5 MB. `REQUEST_BODY_MAX_BYTES` = 4 MB (`apps/web/src/lib/upload-limits.ts`).
+  - Photos: staff may choose up to 40 MB; the browser shrinks anything over 4 MB to the stored size (2400 px, JPEG) before upload (`shrink-photo.ts`). The server still re-encodes and strips location data.
+  - Dictation: recorder at 64 kbps (5 min ≈ 2.4 MB); cap 4 MB.
+  - CSV import: all files together must be under 4 MB (checked in the browser before sending).
+- Visit page `maxDuration = 60` (AI note draft up to 45 s).
+
+**Consequences**
+- Every-minute cron needs the Vercel **Pro** plan (Hobby runs crons once a day): without it reminders, the 19:00 fasting check and campaigns would not run on time.
+- `apps/voice` (live calls, connections open for minutes) cannot run on Vercel. Its host (Fly.io, Railway, Render…) is decided when it is built.
+- The Dockerfile is unused on Vercel; kept for a possible container host later.
+

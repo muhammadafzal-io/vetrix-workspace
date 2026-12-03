@@ -77,6 +77,8 @@ export const envSchema = z
     PUBLIC_CONTACT_EMAIL: optional,
     // Bearer token Cloud Scheduler sends to /api/jobs/tick. Required in production.
     JOBS_SECRET: optional,
+    /** Vercel Cron sends this as "Authorization: Bearer …" (Vercel sets the name). Either secret is accepted. */
+    CRON_SECRET: optional,
     // Adding clinics from the Clinics page (platform admins). Both are needed
     // to add a clinic; without them the page explains what to set.
     // NEON_API_KEY: Neon console → Account settings → API keys. Creates one
@@ -131,8 +133,9 @@ export const envSchema = z
     }
     if (env.NODE_ENV === "production") {
       // Without it anyone could trigger the scheduled jobs.
-      if (!env.JOBS_SECRET || env.JOBS_SECRET.length < 32) {
-        ctx.addIssue({ code: "custom", path: ["JOBS_SECRET"], message: "Required in production: at least 32 random characters" });
+      const secrets = [env.JOBS_SECRET, env.CRON_SECRET].filter(Boolean) as string[];
+      if (secrets.length === 0 || secrets.some((x) => x.length < 32)) {
+        ctx.addIssue({ code: "custom", path: ["CRON_SECRET"], message: "Required in production (CRON_SECRET on Vercel, or JOBS_SECRET): at least 32 random characters" });
       }
     }
     if (env.LOG_AI_TEXT === "1" && env.NODE_ENV === "production") {

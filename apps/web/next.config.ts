@@ -54,8 +54,10 @@ const nextConfig: NextConfig = {
   serverExternalPackages: ["ws"],
   // The admin Clinics page runs the clinic migrations: ship the SQL files with it.
   outputFileTracingIncludes: { "/admin/clinics": ["../../db/migrations/**/*.sql"] },
-  // Clinic CSV imports are sent through a server action (each file up to 10 MB).
-  experimental: { serverActions: { bodySizeLimit: "25mb" } },
+  // Uploads (photos, dictation, CSV imports) go through server actions. Vercel
+  // caps request bodies at 4.5 MB, so the app keeps them under 4 MB
+  // (lib/upload-limits.ts); this matches that cap locally.
+  experimental: { serverActions: { bodySizeLimit: "4.5mb" } },
 };
 
 export default nextConfig;
