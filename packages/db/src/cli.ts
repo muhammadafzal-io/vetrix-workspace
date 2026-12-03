@@ -8,6 +8,8 @@
 //   pnpm db:staff:add --org <slug> --email a@b.com --name "Jo Smith" --role owner [--location <id>]
 //   pnpm db:phone:add --org <slug> --number +15555550100 [--location <id>]   route a Twilio number to a location
 //   pnpm db:admin:grant --email you@example.com [--revoke]   platform admin: may add clinics from the Clinics page
+//   pnpm db:scribe:context --org <slug> --visit <appointment id> [--transcript "..."] [--show-text]
+//                                         what the AI scribe would see (development databases only)
 // Output never includes passwords: only host and database names.
 import { parseArgs } from "node:util";
 import { createNeonPool } from "./neon-pool";
@@ -20,6 +22,7 @@ import { syncRoleCatalogue, upsertStaffMember } from "./access";
 import { addOrganizationMember, ensurePlatformUser, setPlatformAdmin } from "./members";
 import { isRoleKey, ROLE_KEYS } from "@vetrix/domain";
 import { assignPhoneNumber } from "./phone-numbers";
+import { buildConsultationContext } from "./consultation-context";
 import { listTenantDatabases, recordTenantMigrations, registerTenant, setTenantStatus, type TenantDatabase } from "./tenants";
 
 const EXPECTED_TABLES: Record<MigrationTarget, number> = { registry: 13, clinic: 71 };
@@ -306,6 +309,45 @@ async function adminGrant(args: string[]) {
   });
 }
 
+/** Hides clinical text unless --show-text: lengths only. */
+function redactText(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(redactText);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value).map(([k, v]) => [k, ["text", "transcript", "reason", "medicalAlerts"].includes(k) && typeof v === "string" ? `[${v.length} chars]` : redactText(v)]),
+    );
+  }
+  return value;
+}
+
+// Development aid for the AI scribe (approved 2 Dec 2026): prints the
+// consultation context for one visit. Counts and structure by default; the
+// clinical text only with --show-text. Refused outside development databases.
+async function scribeContext(argv: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args: argv,
+    options: { org: { type: "string" }, visit: { type: "string" }, transcript: { type: "string" }, "show-text": { type: "boolean", default: false } },
+  });
+  if (!values.org || !values.visit) throw new Error('Usage: pnpm db:scribe:context --org <slug> --visit <appointment id> [--transcript "..."] [--show-text]');
+  if (process.env.NODE_ENV === "production") throw new Error("Refusing to run in production");
+  await withClient(registryUrl(), async (registry) => {
+    const tenant = (await listTenantDatabases(registry)).find((t) => t.organization_slug === values.org);
+    if (!tenant) throw new Error(`Organization "${values.org}" is not registered`);
+    if (!tenant.database_ref.startsWith("env:")) throw new Error(`Refusing: ${values.org} is not a development database`);
+    await withClient(resolveDatabaseRef(tenant.database_ref), async (clinic) => {
+      const { rows } = await clinic.query<{ location_id: string; patient_id: string }>(
+        `SELECT location_id, patient_id FROM appointments WHERE id = $1`,
+        [values.visit],
+      );
+      if (!rows[0]) throw new Error("No visit with that id");
+      const context = await buildConsultationContext(clinic, {
+        locationId: rows[0].location_id, patientId: rows[0].patient_id, appointmentId: values.visit!, transcript: values.transcript ?? null,
+      });
+      console.log(JSON.stringify(values["show-text"] ? context : redactText(context), null, 2));
+    });
+  });
+}
+
 const [command, ...args] = process.argv.slice(2);
 // pnpm forwards the "--" separator; drop it so flags parse normally.
 const rest = args.filter((arg) => arg !== "--");
@@ -318,11 +360,12 @@ const commands: Record<string, () => Promise<void>> = {
   "staff:add": () => staffAdd(rest),
   "phone:add": () => phoneAdd(rest),
   "admin:grant": () => adminGrant(rest),
+  "scribe:context": () => scribeContext(rest),
 };
 
 const run = command ? commands[command] : undefined;
 if (!run) {
-  console.error(`Unknown command "${command ?? ""}". Use: migrate, tenant:add, status, packs:publish, seed:sample, staff:add, phone:add, admin:grant`);
+  console.error(`Unknown command "${command ?? ""}". Use: migrate, tenant:add, status, packs:publish, seed:sample, staff:add, phone:add, admin:grant, scribe:context`);
   process.exit(1);
 }
 run().catch((error: unknown) => {

@@ -229,19 +229,61 @@ export interface SchedulingData {
 }
 
 /** Every bookable start for the request, earliest first, each with the resources it would use. */
+function serviceRoles(svc: ServiceRules): Set<ProviderRole> {
+  return new Set<ProviderRole>([...(svc.providerRole ? [svc.providerRole] : []), ...svc.alsoRoles]);
+}
+
+/** The service's skills, plus "exotics" for rabbits, birds, reptiles and other species (pack resources.json). */
+function neededSkills(svc: ServiceRules, species: Species): string[] {
+  return [...svc.skills, ...(EXOTIC.includes(species) ? ["exotics"] : [])];
+}
+
+function canDoVisit(p: ProviderInfo, svc: ServiceRules, patient: PatientForBooking): boolean {
+  return p.bookable && serviceRoles(svc).has(p.role) && neededSkills(svc, patient.species).every((s) => p.skills.includes(s));
+}
+
+const withArticle = (word: string) => `${/^[aeiou]/i.test(word) ? "an" : "a"} ${word}`;
+
+const ROLE_WORD: Record<ProviderRole, string> = { dvm: "doctor", technician: "technician", assistant: "assistant", csr: "client service", manager: "practice manager" };
+
+/**
+ * Why nobody can be booked for this visit, in words staff can act on, or
+ * null when someone can. Without it an empty slot list reads as "fully
+ * booked" when the real cause is setup (no one with the exotics skill, the
+ * wrong role chosen). Checks role, skills and bookable only: hours, rooms
+ * and equipment stay findSlots' job.
+ */
+export function staffGap(data: Pick<SchedulingData, "providers">, req: Pick<SlotRequest, "service" | "patient" | "providerId">): string | null {
+  const { service: svc, patient } = req;
+  const roles = [...serviceRoles(svc)];
+  const roleText = roles.map((r) => ROLE_WORD[r]).join(" or ") || "team member";
+  const skills = neededSkills(svc, patient.species);
+  const skillText = (list: string[]) => list.map((s) => s.replace(/_/g, " ")).join(" and ");
+  const forWhat = (list: string[]) => (list.includes("exotics") ? (patient.species === "other" ? "this species" : withArticle(patient.species)) : svc.name);
+  const able = data.providers.filter((p) => canDoVisit(p, svc, patient));
+
+  if (able.length === 0) {
+    const withRole = data.providers.filter((p) => p.bookable && roles.includes(p.role));
+    if (withRole.length === 0) return `No bookable ${roleText} is on the schedule for ${svc.name}.`;
+    const missing = skills.filter((s) => !withRole.some((p) => p.skills.includes(s)));
+    const list = missing.length > 0 ? missing : skills;
+    return `No ${roleText} here has the ${skillText(list)} skill needed for ${forWhat(list)}. Check the pet's species, or add the skill to a schedule profile on the Team page.`;
+  }
+
+  const chosen = req.providerId ? data.providers.find((p) => p.id === req.providerId) : undefined;
+  if (!chosen || canDoVisit(chosen, svc, patient)) return null;
+  const other = "Choose another team member or Anyone available.";
+  if (!chosen.bookable) return `${chosen.name} is not bookable on the schedule. ${other}`;
+  if (!roles.includes(chosen.role)) return `${svc.name} is booked with ${withArticle(roleText)}, and ${chosen.name} is ${withArticle(ROLE_WORD[chosen.role])}. ${other}`;
+  const missing = skills.filter((s) => !chosen.skills.includes(s));
+  return `${chosen.name} doesn't have the ${skillText(missing)} skill needed for ${forWhat(missing)}. ${other}`;
+}
+
 export function findSlots(data: SchedulingData, req: SlotRequest): Slot[] {
   const cal = data.calendar;
   const { service: svc, patient } = req;
   const limit = req.limit ?? 50;
-  const roles = new Set<ProviderRole>([...(svc.providerRole ? [svc.providerRole] : []), ...svc.alsoRoles]);
-  const needSkills = [...svc.skills, ...(EXOTIC.includes(patient.species) ? ["exotics"] : [])];
-  const providers = data.providers.filter(
-    (p) =>
-      p.bookable &&
-      roles.has(p.role) &&
-      needSkills.every((s) => p.skills.includes(s)) &&
-      (!req.providerId || p.id === req.providerId),
-  );
+  const providers = data.providers.filter((p) => canDoVisit(p, svc, patient) && (!req.providerId || p.id === req.providerId));
   if (providers.length === 0) return [];
   const doctors = data.providers.filter((p) => p.role === "dvm");
   const extra = patient.temperamentFlags.some((f) => f === "aggressive" || f === "anxious" || f === "needs_muzzle") ? cal.temperamentBufferMin : 0;

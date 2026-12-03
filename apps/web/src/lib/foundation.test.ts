@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dictationMode, getMessagingMode, parseEnv } from "./env";
+import { dictationMode, getMessagingMode, parseEnv, scribeMode } from "./env";
 import { createLogger } from "./logger";
 
 const base = {
@@ -16,6 +16,16 @@ describe("environment config", () => {
     expect(dictationMode(parseEnv({ ...prod, VISIT_DICTATION: "on" }))).toBe("on");
     expect(dictationMode(parseEnv({ ...base, VISIT_DICTATION: "off" }))).toBe("off");
     expect(() => parseEnv({ ...base, VISIT_DICTATION: "yes" })).toThrow(/VISIT_DICTATION/);
+  });
+
+  it("AI scribe: its own setting, test in development, off in production unless set", () => {
+    expect(scribeMode(parseEnv(base))).toBe("test");
+    const prod = { ...base, ...prodEmail, NODE_ENV: "production", MESSAGING_MODE: "sandbox" };
+    expect(scribeMode(parseEnv(prod))).toBe("off");
+    // Dictation on does not switch the scribe on.
+    expect(scribeMode(parseEnv({ ...prod, VISIT_DICTATION: "on" }))).toBe("off");
+    expect(scribeMode(parseEnv({ ...prod, AI_SCRIBE: "on" }))).toBe("on");
+    expect(() => parseEnv({ ...base, AI_SCRIBE: "yes" })).toThrow(/AI_SCRIBE/);
   });
 
   it("logs AI text only when asked, and never in production", () => {

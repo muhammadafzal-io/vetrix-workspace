@@ -16,12 +16,28 @@ describe.skipIf(!url)("online booking links on the clinic database", () => {
     try {
       await db.query("BEGIN");
       const loc = (await db.query<{ id: string }>(`SELECT id FROM locations ORDER BY name LIMIT 1`)).rows[0]!.id;
+      // A household of its own (rolled back): two dogs whose yearly exam is due 30 days
+      // after the run date, so both get the first touch that day and share one text.
+      // Real reminder runs on the development clinic have used up the sample households.
+      const client = (await db.query<{ id: string }>(
+        `INSERT INTO clients (location_id, first_name, last_name, mobile, source, sms_consent)
+         VALUES ($1, 'Links', 'Household Test', $2, 'staff', true) RETURNING id`,
+        [loc, `+1555${String(Math.floor(Math.random() * 1e7)).padStart(7, "0")}`],
+      )).rows[0]!.id;
+      await db.query(
+        `INSERT INTO patients (client_id, location_id, name, species, last_wellness_exam_at)
+         VALUES ($1, $2, 'Links Dog One', 'dog', '2025-12-03'), ($1, $2, 'Links Dog Two', 'dog', '2025-12-03')`,
+        [client, loc],
+      );
       const run = await runReminders(db, { locationId: loc, asOf: "2026-11-03", sandbox: true, quietHours: false, values, actor });
       expect(run.summary.messages).toBeGreaterThan(0);
 
       const links = (await db.query<{ token: string; body: string; items: number }>(
         `SELECT bl.token, m.body, (SELECT count(*)::int FROM booking_link_items i WHERE i.link_id = bl.id) AS items
-         FROM booking_links bl JOIN messages m ON m.id = bl.message_id WHERE bl.location_id = $1`,
+         FROM booking_links bl JOIN messages m ON m.id = bl.message_id
+         -- Only links made by this run: now() is when this transaction began.
+         -- Links from real reminder runs on the development clinic carry another base address.
+         WHERE bl.location_id = $1 AND bl.created_at >= now()`,
         [loc],
       )).rows;
       expect(links.length).toBeGreaterThan(0);

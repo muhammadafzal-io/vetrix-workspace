@@ -3,7 +3,7 @@
 Each entry: context, options, recommendation, status. "Proposed" entries are
 not approved.
 
-## ADR-T1: Where vectors live — Proposed
+## ADR-T1: Where vectors live — Superseded 2 Dec 2026 by ADR-T11 (no vectors)
 - **Context**: RAG needs embeddings (lists of numbers) stored and searched.
   The clinic databases are Neon Postgres 18; `vector` (pgvector 0.8.7) is
   available but not installed (checked 1 Dec 2026).
@@ -15,7 +15,7 @@ not approved.
   place for clinical data and must re-implement clinic isolation.
 - **Cost**: `CREATE EXTENSION vector` in every clinic database (a migration).
 
-## ADR-T2: Is vector search needed at all? — Proposed
+## ADR-T2: Is vector search needed at all? — Superseded 2 Dec 2026 by ADR-T11 (SQL half kept, vector half dropped)
 - **Context**: one pet has few records (dev: at most 7 visits). A pet's whole
   history often fits in one model request.
 - **Recommendation**: hybrid with a budget. Structured facts (vaccines,
@@ -36,7 +36,7 @@ not approved.
   only approved AI provider (13 Nov 2026). Browser speech is Chrome-only and
   sends audio to Google.
 
-## ADR-T5: Synchronous or background — Proposed
+## ADR-T5: Synchronous or background — Accepted 2 Dec 2026 (no embedding step any more)
 - **Context**: there is no general job queue. `/api/jobs/tick` runs daily
   per-location jobs claimed in `job_runs`.
 - **Recommendation**: transcription and drafting run inside the doctor's
@@ -79,3 +79,135 @@ not approved.
   `dictated: true`.
 - **Still possible**: invented or misheard words inside real speech. The
   doctor's review is the final check; this must be in staff training.
+
+## ADR-T10: How notes are ingested — Superseded 2 Dec 2026 by ADR-T11 (built, tested, then removed)
+- **Decision**: one note = one chunk with a header (kind · visit date ·
+  service); `text-embedding-3-small`, 1536 dimensions; sync on demand per pet
+  (`syncPatientChunks`), never when a note is saved; the note text is not
+  copied into `record_chunks` (retrieval joins `visit_entries` with
+  `voided_at IS NULL`); a separate `AI_SCRIBE` gate.
+- **Why**: saving a clinical note must never wait on, or fail because of,
+  OpenAI. One copy of clinical text means a voided note cannot come back.
+  The fingerprint (SHA-256 of the embedded text) shows which chunks are stale.
+- **Writes**: no explicit transaction. The DELETE and each batch INSERT are
+  single statements (each atomic) and the sync is idempotent, so a crash
+  between them is repaired by the next sync. This also keeps the database
+  connection free while waiting for OpenAI.
+- **Races**: an insert happens only if the note's `updated_at` is unchanged
+  since it was read; the unique key + `ON CONFLICT DO NOTHING` stops
+  duplicates from two syncs at once.
+- **Not done (yet)**: no HNSW index (searches are per pet, tens of rows).
+
+## ADR-T11: SQL-based patient history context instead of vector RAG — Accepted 2 Dec 2026
+- **Decision** (Muhammad, 2 Dec 2026): the scribe gets the pet's history from
+  the existing PostgreSQL tables with plain SQL. No embeddings, no vector
+  search, no pgvector, no HNSW index, no vector database. PostgreSQL stays the
+  single source of truth.
+- **Why it fits**:
+  - *Volume*: a pet has tens of records (dev: at most 7 visits, 4 notes,
+    279 characters of notes). Most histories fit the AI's budget whole, so
+    ranking only matters for unusual pets.
+  - *Structure*: vaccines, weights, prescriptions and visits are already
+    tables with dates and states; SQL answers them exactly, which similarity
+    search cannot.
+  - *Safety and privacy*: no second copy of clinical meaning (vectors), no
+    extra OpenAI call and data flow, nothing to keep in sync when a note is
+    edited or voided.
+  - *Explainable*: each past note says why it was picked ("mentions paw",
+    "same kind of visit", "follow-up due").
+- **Cost**: synonyms are missed ("licking the foot" vs "paw"). Recency, the
+  always-included sections and the budget limit the effect. Next step if
+  needed: Postgres full-text search (`ts_rank`), still plain SQL.
+- **Design**: `buildConsultationContext` (packages/db) reads; the visit is
+  checked first (this location and this pet); then parallel SQL, all scoped
+  to the pet and location, reusing `loadVisitRecord`, `patientHealthSummary`
+  and `weightHistory`. `assembleConsultationContext` (packages/domain) labels
+  current vs history, removes duplicates, ranks past notes and applies
+  `SCRIBE_CONTEXT` limits (12,000 chars ≈ 3,000 tokens, notes 24 months / 20
+  visits, cut at 1,500 chars, prescriptions 12 months). The prompt is built in
+  the next module, separately.
+- **Not included**: AI call summaries (`calls.summary`): AI-written, and a
+  clinical note starts from what the doctor said (decided 2 Dec 2026).
+- **Cleanup of the RAG work**: migration 019 had run only on the development
+  clinic database (never committed or pushed, so no other database could run
+  it). On dev: `record_chunks`, the `vector` extension and the 019 migration
+  record were removed, and the registry reset to 018. The 019 file and the
+  ingestion code were deleted. A forward migration (020 dropping the table)
+  was not needed because no shared environment had it.
+
+## ADR-T12: Note draft with cited, checked lines — Accepted 2 Dec 2026
+- **Context**: Module 4 turns the doctor's words plus the SQL history
+  (ADR-T11) into a structured draft. The AI must never diagnose, prescribe or
+  carry a past treatment forward on its own.
+- **Options**: (a) free text from the model, checked as one block; (b) every
+  line in a fixed section with the keys of the items it came from, each line
+  checked against those items; (c) no AI: a template only.
+- **Decision**: (b). SOAP + "History considered". Items get short keys
+  ([D] dictation, [O] owner, [T…] today, [P] patient, [H…] history; never
+  database ids or names). Assessment and Plan may cite only [D]; past facts
+  only in History. Each line's numbers, medicine-like and diagnosis words must
+  be in what it cites, and a medicine from the pet's prescriptions must be
+  named in it. A failing line is removed and counted (not the whole draft).
+  Pet and owner names are replaced before sending; author and prescriber names
+  are never included. `records.write` may ask; 10 drafts per 10 minutes.
+- **Cost**: the checks are word rules, so a reworded claim without numbers or
+  medical words can pass (e.g. "ear infection"); the doctor's review in
+  Module 5 remains the final check. Without a key, the Sandbox draft only
+  shows the words unsorted.
+- **Code**: `packages/domain/src/scribe-draft.ts`, `draftConsultationNote` in
+  `apps/web/src/lib/ai.ts`, `draftNoteAction`, `scribe-panel.tsx`.
+- **Approval (Module 5, 2 Dec 2026)**: one explicit "Approve" click by a
+  person with `records.prescribe`; the approved text goes into the note box
+  and is saved with the normal Save. `addEntryAction` checks the approver
+  again (`checkScribeApproval`), because hidden form fields can be changed.
+  The audit records `ai_scribe`, `scribe_edited`, `scribe_removed`. A
+  "linked doctor provider" rule waits for providers to be linked to logins.
+
+## ADR-T13: AI scribe provenance on the note, from a signed receipt — Accepted 2 Dec 2026
+- **Context**: Module 5 recorded "AI scribe, edited, lines removed" in the
+  audit log from hidden form fields, which a browser can change.
+- **Options**: storage (a) columns on `visit_entries`, (b) a 1-to-1 table;
+  trust (c) the form fields, (d) a receipt the server signs, (e) a drafts table.
+- **Decision**: (a) + (d). Migration `019_visit_entry_ai` adds `ai_origin`,
+  `ai_sources` (cited records: table, id, label; no text), `ai_edited`,
+  `ai_lines_removed`, all set or all NULL, notes only (71 tables still). The
+  approver is `author_id`. `draftNoteAction` signs a receipt (HMAC-SHA256,
+  key derived from `BETTER_AUTH_SECRET` for this purpose only): visit,
+  location, drafter, sources, lines removed, SHA-256 of the draft text, time.
+  `addEntryAction` verifies it (`verifyScribeReceipt`, `checkScribeApproval`):
+  approver, same visit and location, under 12 hours; `edited` = the saved
+  text's SHA-256 differs from the draft's. Every draft is audited
+  (`scribe_draft.created`: draft id, source, lines removed, cited ids).
+- **Cost**: rotating `BETTER_AUTH_SECRET` voids drafts younger than 12 hours
+  (draft again). A receipt stays in the note box if the doctor rewrites the
+  whole text; it is then saved as "edited". A later edit of the note (24 h
+  window) does not change `ai_edited`; the edit itself is audited.
+- **Code**: `apps/web/src/lib/scribe-receipt.ts`, `packages/domain/src/scribe-draft.ts`
+  (Module 6 section), `packages/db/src/visit-records.ts` (`addVisitEntry`,
+  `recordScribeDraft`, `loadVisitRecord`), visit `page.tsx` (badge).
+
+## ADR-T14: AI scribe phase 2 — Accepted 3 Dec 2026
+- **Approver is a real doctor**: `canApproveScribeDraft(permissions, linkedDoctor)`
+  needs `records.prescribe` AND a login linked to a `dvm` provider at the
+  location (`providers.staff_user_id`, set on the Team page, `linkDoctor`,
+  audited `staff.doctor_linked`). Checked on save in `addEntryAction`
+  (`linkedDoctor`); the audit adds `scribe_approved_by_provider`. An owner who
+  is not a vet can still write ordinary notes. Migration
+  `020_provider_login_unique` (index only): one link per login per location.
+  The linked doctor is the default prescriber.
+- **Dictate SOAP**: with the scribe on, the note's Dictate records, adds the
+  words to the box (dictated=1, no review step) and starts the SOAP draft.
+- **Why lines were removed**: `removedWhy` counts per reason
+  (`SCRIBE_PROBLEM_LABEL`), shown to the doctor; the prompt now says to keep
+  numbers and units exactly ("2 weeks" never "14 days"). Conversions stay refused.
+- **Sources link to their visit**: `SourceRef.visitId` (notes, prescriptions,
+  photos, the visit itself) flows into the draft, the signed receipt
+  (`parseScribeReceipt` checks it) and `visit_entries.ai_sources`.
+- **Not in phase 2**: an owner-facing visit summary (needs its own decision:
+  it reverses "never shared with the owner").
+- **Owner vs doctor (3 Dec 2026, option 1)**: dictation has no speaker
+  labels, so the scribe tells the owner's words from the doctor's by source
+  ([O] booking reason, [D] dictation) and phrasing. The note box shows a hint
+  ("narrate; start owner statements with 'Owner says…'") and the prompt puts
+  owner-reported sentences only in Subjective. Recording whole conversations
+  with speaker separation (diarization) is a possible phase 3, not built.

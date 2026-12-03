@@ -22,10 +22,18 @@ export function FormError({ state, fields }: { state: ActionResult | null; field
   );
 }
 
-export function SubmitButton({ children, pendingText }: { children: React.ReactNode; pendingText: string }) {
+export function SubmitButton({
+  children,
+  pendingText,
+  variant,
+}: {
+  children: React.ReactNode;
+  pendingText: string;
+  variant?: "default" | "destructive";
+}) {
   const { pending } = useFormStatus();
   return (
-    <Button type="submit" disabled={pending} className="min-w-32">
+    <Button type="submit" variant={variant} disabled={pending} className="min-w-32">
       {pending && <Loader2 className="animate-spin" aria-hidden />}
       {pending ? pendingText : children}
     </Button>

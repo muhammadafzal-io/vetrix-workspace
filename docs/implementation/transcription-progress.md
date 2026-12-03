@@ -2,9 +2,222 @@
 
 ## Current
 
-- Module: 2 (speech to text)
-- Status: **built and verified 1 Dec 2026; Modules 1 and 2 not committed**
-- Next: Muhammad's review. Modules 3–7 (RAG scribe) are a later milestone.
+- Module: AI scribe phase 2 (ADR-T14), built and verified 3 Dec 2026, not committed.
+- Modules 3–6, the page redesign and phase 2 are uncommitted (Muhammad reviewing); 019 and 020 applied on dev only.
+- Next: owner visit summary (plan needed), commit after review, 019/020 on staging and production.
+
+## Owner vs doctor words (3 Dec 2026, option 1)
+
+Hint under the note box when Dictate is available; prompt rule: "Owner
+says…" sentences only in Subjective (test in `scribe-draft.test.ts`). Live on
+Bear: "Owner says … thinks it is a food allergy" went to Subjective, Assessment
+stayed empty. No speaker separation: whole-conversation recording is not
+supported (possible phase 3).
+
+## Phase 2 log (3 Dec 2026)
+
+Approved 3 Dec 2026: only a linked doctor approves; Dictate SOAP drafts
+automatically; unit conversions stay refused; 020 on dev.
+
+- Files: `020_provider_login_unique.sql`; `packages/db/src/team.ts`
+  (`locationDoctors`, `linkedDoctor`, `linkDoctor`) + `team.db.test.ts` (3);
+  `packages/domain/src/scribe-draft.ts` (approval rule, `removedWhy`, prompt,
+  `visitId` on sources) + tests (18); `consultation-context.ts` (domain, db:
+  `visitId`); `features/team` (DoctorLinkSelect, `linkDoctorAction`), Team
+  page; `features/visit-records` (actions, scribe-panel, dictate-button,
+  record-forms), visit page.
+- Results: typecheck 0, lint 0, `pnpm test` 436 passed, DB tests (team,
+  consultation context, visit records, migrations) 30/30, 020 applied on dev
+  (71/71 tables).
+- Live on Bear's visit: unlinked owner sees "Only a doctor approves AI
+  drafts…"; after linking Clinic Owner to Dr. Samuel Okafor on the Team page,
+  Approve shows and Okafor is the default prescriber; the Plan kept "2 weeks".
+  The Clinic Owner login stays linked to Dr. Samuel Okafor on dev.
+- Incident: before 020 ran, `clinic_dev` already had the identical index with
+  no migration record (made outside this session, like the 019 undo on 2 Dec).
+  It was dropped and 020 applied through the runner.
+- Not verified: Dictate SOAP with a real microphone; a draft citing a past
+  note (links).
+
+## Visit record page redesign (3 Dec 2026, UI only)
+
+Approved 3 Dec 2026: patient bar and "At a glance" card; missing photo files
+show a placeholder (no recovery); Add forms open inline.
+
+- Layout: patient bar on top (`visit-header.tsx`: signalment, latest weight
+  and change, alerts, temperament, overdue vaccines, active prescriptions);
+  "Write today's note" first, then the notes timeline; side column:
+  Prescriptions and Photos (`record-panel.tsx`, forms closed until "Add"),
+  then "At a glance" (`at-a-glance.tsx`, the records the scribe may cite).
+- Note box: one block with an AI toolbar (Dictate, Tidy, Draft SOAP note),
+  one testing banner, one help line, Save on the right.
+- Edit / Remove moved into a ⋯ menu per record (`record-actions.tsx`).
+- Photos: viewer with arrows and Escape; "Image unavailable" when a file is
+  missing (`photo-gallery.tsx`). On dev, 3 of Bear's photos (27 and 30 Nov)
+  have rows but no file in `stored_files` (uploaded before 018).
+- Data: the page also reads `getPatient`, `patientHealthSummary`,
+  `weightHistory` (existing, location-scoped). No rule, action or table changed.
+- Checked in the browser: header, menu, Add, viewer, SOAP draft in the
+  toolbar; no sideways scroll at 1512 and 1680 px. A phone-width check in
+  the browser was not possible (window resize ignored, framing blocked by
+  the app's own header); below `lg` the layout is one column.
+
+## Module 6 log, provenance from a signed receipt (2–3 Dec 2026)
+
+Approved 2 Dec 2026: columns on `visit_entries`, signed receipt, key derived
+from `BETTER_AUTH_SECRET`, audit entry per draft, run 019 on dev.
+
+### Flow
+`draftNoteAction` → draft + receipt (signed) + audit `scribe_draft.created`
+→ Approve puts the text and hidden `scribeReceipt` in the note box → Save →
+`addEntryAction`: `verifyScribeReceipt` (signature, shape) →
+`checkScribeApproval` (approver, visit, location, age, note) → edited from
+SHA-256 → `addVisitEntry` INSERT with `ai_origin`, `ai_sources`, `ai_edited`,
+`ai_lines_removed` + audit → page badge "AI scribe draft · approved by …".
+
+### Files changed
+- New: `db/migrations/clinic/019_visit_entry_ai.sql`,
+  `apps/web/src/lib/scribe-receipt.ts` (+ test, 4).
+- Changed: `packages/domain/src/scribe-draft.ts` (receipt, provenance; form
+  fields of Module 5 replaced) and test (16), `packages/db/src/visit-records.ts`
+  (+ DB test), `db.test.ts` (migration list), `actions.ts`, `scribe-panel.tsx`,
+  `record-forms.tsx`, visit `page.tsx`.
+
+### Results
+- `pnpm db:migrate` on dev: applied 019_visit_entry_ai; 71/71 tables.
+- typecheck 0, lint 0, `pnpm test` 434 passed, build (`.next-verify`) 0.
+- DB tests on dev: 26 of 27 (the old prescription test fails on dev data).
+- Live on Tiger (owner login): a receipt changed in the page was refused
+  ("This draft could not be verified"); a real draft approved, one word added,
+  saved: row `ai_origin=scribe`, `ai_edited=true`, `ai_lines_removed=0`;
+  audit draft id matches. That test note stays on Tiger's 24 Nov visit
+  (remove it with "Remove" if not wanted).
+
+### Not verified
+- 019 on staging and production (not run).
+- A technician's view; Safari; a saved draft that cites past records.
+
+## Module 5 log, doctor review and approval (2 Dec 2026)
+
+Approved 2 Dec 2026: approvers are people with `records.prescribe` (owner,
+doctor); others see the draft read-only ("A doctor must approve"); approving
+replaces the note box after a confirmation; approval is one explicit click.
+No provider in dev is linked to a staff login (0 of 2 doctors), so "linked
+doctor" was not possible yet.
+
+### Flow
+Draft → each SOAP section is an editable box (sources listed under it;
+History read-only, not copied) → "Approve and add to note" → confirm "This
+replaces the text in the note box" → `composeApprovedNote` fills the note box
+with hidden fields `scribe=1`, `scribeEdited`, `scribeRemoved` → normal Save
+note → `addEntryAction`: `checkScribeApproval` (refuses a non-approver with
+ForbiddenError, checks the fields; a scribe draft must be a note) →
+`addVisitEntry` audit adds `ai_scribe`, `scribe_edited`, `scribe_removed`
+(and `ai_assisted: true`). After a failed save the flags are kept for the retry.
+
+### Files changed
+- `packages/domain/src/scribe-draft.ts`: `canApproveScribeDraft`,
+  `scribeSectionTexts`, `composeApprovedNote`, `checkScribeApproval`,
+  `fitsInNote` (+ 3 tests, 12 in the file).
+- `packages/db/src/visit-records.ts`: `addVisitEntry` takes `scribe`
+  (+ DB test "records an approved AI scribe draft").
+- `features/visit-records/actions.ts` (`addEntryAction`),
+  `scribe-panel.tsx` (edit + approve), `record-forms.tsx` (note box + hidden
+  fields), visit `page.tsx` (`canApprove`).
+
+### Results
+- typecheck 0, lint 0, `pnpm test` 426 passed, build (`.next-verify`) 0.
+- DB tests on dev: visit-records 8 of 9 (the prescription test fails on dev
+  data: the sample pet has other live prescriptions; existed before, not
+  touched), consultation-context 4 of 4.
+- Live on Tiger (owner login, made-up words): edited Assessment, approved,
+  confirmed; the note box held the SOAP text with scribe=1, edited=1,
+  removed=1. Not saved (records cannot be deleted).
+
+### Not verified
+- Saving through the page (covered by the domain and DB tests only).
+- A technician's view in the browser.
+- In the live run the Plan came back empty with 1 line removed: the model
+  probably changed a number (e.g. "2 weeks" → "14 days"). Safe, but the
+  prompt may need a firmer "keep numbers as said" if it repeats.
+
+## Module 4 log, note generation (2 Dec 2026)
+
+Approved 2 Dec 2026: SOAP + History considered; `records.write` may ask;
+a failing line is removed (counted); 10 drafts per 10 minutes per person.
+
+### Flow
+Note box text → "Draft note" (`scribe-panel.tsx`) → `draftNoteAction`
+(records.write, `AI_SCRIBE` ≠ off, 20–8,000 chars, rate limit, visit at this
+location accepts records) → `buildConsultationContext` (Module 3) →
+`scribeItems` (keys, names removed) → `draftConsultationNote` (OpenAI JSON
+schema, 45 s; Sandbox without key) → `acceptScribeDraft` (line checks) → the
+read-only draft with source chips. Nothing is saved.
+
+### Files changed
+- New: `packages/domain/src/scribe-draft.ts` (+ test, 9),
+  `apps/web/src/features/visit-records/scribe-panel.tsx`,
+  `apps/web/src/lib/ai-scribe.test.ts` (2).
+- Changed: `lib/ai.ts` (`draftConsultationNote`, cache key
+  `vetrix-visit-scribe`), `features/visit-records/actions.ts`
+  (`draftNoteAction`), `record-forms.tsx` (button on notes), visit `page.tsx`,
+  `packages/domain/src/index.ts`.
+
+### Results
+- typecheck 0, lint 0, `pnpm test` 423 passed, build (`.next-verify`) 0.
+- Live on dev with the OpenAI key, Tiger's 24 Nov visit, made-up dictation:
+  Subjective 2, Objective 2, Assessment 1, Plan 2 lines, all citing the
+  dictation or the owner's reason; nothing saved.
+
+### Not verified
+- No History section appeared in the live test (Tiger has no earlier notes).
+- Quality on long real histories; a real dictated (not typed) consultation.
+
+## Module 3 log, SQL patient history context (2 Dec 2026)
+
+Approved 2 Dec 2026: cleanup option A, SQL context plan and budget, AI call
+summaries left out, dev command `pnpm db:scribe:context`.
+
+### Cleanup of the RAG version (built 1 Dec, retired 2 Dec)
+- Found: 019 applied only to the dev clinic database (`vetrix_meta.schema_migrations`,
+  registry `schema_version` 019, 4 test rows, `vector` 0.8.7). Never committed
+  or pushed, so no other database could have run it.
+- On dev the clinic side (table, extension, migration record) was already
+  gone when the undo ran (its first statement failed and rolled back);
+  the registry still recorded 019: `tenant_migrations` row deleted,
+  `schema_version` reset to 018. `pnpm db:status`: 71/71.
+- Deleted: `019_record_chunks.sql`, `record-chunks.ts` + test,
+  `scribe-chunks.ts` + test, `ai-embeddings.test.ts`; `embedTexts` and
+  `OPENAI_EMBEDDING_MODEL` removed. Kept: `AI_SCRIBE` / `scribeMode`.
+
+### Files changed
+- `packages/domain/src/consultation-context.ts` + test (new): `ScribeMode`, `SCRIBE_CONTEXT`, `keyTerms`, `assembleConsultationContext`, types.
+- `packages/db/src/consultation-context.ts` + `.db.test.ts` (new): `buildConsultationContext`.
+- `packages/db/src/patient-history.ts`: `id` added to vaccines, prevention and weights (additive, for source references).
+- `packages/db/src/cli.ts` + root `package.json`: `pnpm db:scribe:context --org <slug> --visit <id> [--transcript ".."] [--show-text]` (text hidden unless `--show-text`; development databases only); 71 tables.
+- `packages/db/src/db.test.ts`: migration list back to 018; the front-desk guard also forbids `consultation-context`.
+- `runtime.ts`, `domain/index.ts`, `env.ts` (`AI_SCRIBE`), `foundation.test.ts`, `CLAUDE.md`, these docs.
+
+### Results
+- Unit tests (`consultation-context.test.ts`): 12 passed.
+- DB tests (`consultation-context.db.test.ts`): 4 passed: earlier visits only,
+  voided/today's/later excluded, source ids; another pet never included; a
+  visit of another pet or location refused first; look-back window.
+  `patient-history.db.test.ts`: 6 passed (after the additive id change).
+- `pnpm db:scribe:context` on Tiger's 24 Nov visit: exit 0; 4 notes, 1
+  prescription and 2 photos as "recorded today", 2 vaccines (1 overdue),
+  weight, 616/12,000 chars. Tiger has no earlier notes, so history notes is empty.
+- typecheck 0, lint 0, `pnpm test` 412 passed, build (`.next-verify`) 0.
+
+### Not verified
+- Nothing in the app calls it yet (Module 4). Ranking quality on real,
+  longer histories (only test data exists).
+
+## Module 3 log, RAG ingestion (1 Dec 2026, retired 2 Dec 2026)
+
+Built and tested (pgvector, `record_chunks`, `syncPatientChunks`, real
+OpenAI embeddings on Tiger), then replaced by the SQL context (ADR-T11).
+Kept here as a record of what was learned; none of its code remains.
 
 ## Flow logging for learning (1 Dec 2026)
 - Browser: `features/visit-records/dictation-debug.ts` prints every step in

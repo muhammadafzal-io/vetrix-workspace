@@ -8,6 +8,7 @@ import { useState } from "react";
 import { Loader2, Mic, Plus, RotateCcw, Square, Trash2, X } from "lucide-react";
 import { DICTATION_LIMITS } from "@vetrix/domain";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 import type { DictationResult } from "./actions";
 import { dictationLog } from "./dictation-debug";
 import { useDictation, type Recording } from "./use-dictation";
@@ -16,7 +17,28 @@ export type DictateFn = (form: FormData) => Promise<DictationResult>;
 
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 
-export function DictateButton({ dictate, testOnly, onText }: { dictate: DictateFn; testOnly: boolean; onText: (text: string) => void }) {
+export function DictateButton({
+  dictate,
+  testOnly,
+  onText,
+  className,
+  banner = true,
+  auto,
+}: {
+  dictate: DictateFn;
+  testOnly: boolean;
+  onText: (text: string) => void;
+  /** "contents" in the note toolbar: the controls sit in the row, the dictated text below it. */
+  className?: string;
+  /** False when the page shows one testing banner for all AI tools. */
+  banner?: boolean;
+  /**
+   * "Dictate SOAP" (scribe phase 2): the words go straight into the note box
+   * (no review step) and then `onAdded` starts the SOAP draft, where the
+   * doctor checks every line before approving.
+   */
+  auto?: { label: string; onAdded: () => void };
+}) {
   const [draft, setDraft] = useState<string | null>(null);
   const [added, setAdded] = useState(false);
   const [lastId, setLastId] = useState<string | null>(null);
@@ -32,6 +54,13 @@ export function DictateButton({ dictate, testOnly, onText }: { dictate: DictateF
     setLastId(r.dictationId);
     if (!r.ok) return r;
     dictationLog("AI text (shown as a draft, not in the note yet):", { text: r.text });
+    if (auto) {
+      dictationLog("Dictate SOAP: words added to the note box, SOAP draft requested");
+      onText(r.text);
+      setAdded(true);
+      auto.onAdded();
+      return { ok: true };
+    }
     setDraft(r.text);
     return { ok: true };
   });
@@ -43,8 +72,8 @@ export function DictateButton({ dictate, testOnly, onText }: { dictate: DictateF
   const left = DICTATION_LIMITS.maxSeconds - d.seconds;
 
   return (
-    <div className="grid gap-1.5">
-      {testOnly && (
+    <div className={cn("grid gap-1.5", className)}>
+      {banner && testOnly && (
         <p className="rounded-md border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-caption text-warning-text">
           Dictation is in testing: use test pets and made-up details only.
         </p>
@@ -52,7 +81,7 @@ export function DictateButton({ dictate, testOnly, onText }: { dictate: DictateF
       <div className="flex flex-wrap items-center gap-2" aria-live="polite">
         {(d.status === "idle" || d.status === "starting") && !draft && (
           <Button type="button" variant="outline" size="sm" disabled={d.status === "starting" || d.supported === null} onClick={() => { setAdded(false); setDraft(null); setLastId(null); void d.start(); }}>
-            {d.status === "starting" ? <Loader2 className="animate-spin" aria-hidden /> : <Mic aria-hidden />} Dictate
+            {d.status === "starting" ? <Loader2 className="animate-spin" aria-hidden /> : <Mic aria-hidden />} {auto?.label ?? "Dictate"}
           </Button>
         )}
         {d.status === "recording" && (
@@ -86,14 +115,14 @@ export function DictateButton({ dictate, testOnly, onText }: { dictate: DictateF
         )}
       </div>
       {d.error && (
-        <p className="text-caption text-destructive">
+        <p className="basis-full text-caption text-destructive">
           {d.error}
           {d.status === "failed" && " Your recording is kept on this page until you send or discard it."}
           {lastId && <span className="block text-muted-foreground">Reference: {lastId.slice(0, 8)}</span>}
         </p>
       )}
       {draft && (
-        <div className="grid gap-2 rounded-lg border border-primary/30 bg-primary/5 p-3">
+        <div className="grid basis-full gap-2 rounded-lg border border-primary/30 bg-card p-3 shadow-card">
           <p className="flex items-center gap-1.5 text-caption font-semibold text-primary">
             <Mic className="size-3.5" aria-hidden /> Dictated text: check it before adding
           </p>
@@ -119,7 +148,7 @@ export function DictateButton({ dictate, testOnly, onText }: { dictate: DictateF
         </div>
       )}
       {added && !draft && d.status === "idle" && !d.error && (
-        <p className="text-caption text-muted-foreground">Added to the note. Check medicines, doses and numbers before you save.</p>
+        <p className="basis-full text-caption text-muted-foreground">Added to the note. Check medicines, doses and numbers before you save.</p>
       )}
     </div>
   );

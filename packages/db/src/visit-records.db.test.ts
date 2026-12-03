@@ -41,10 +41,13 @@ async function setup(db: SqlClient, loc: string, status = "checked_in") {
       `INSERT INTO staff_users (platform_user_ref, display_name) VALUES (gen_random_uuid(), 'Records Test') RETURNING id`,
     )
   ).rows[0]!.id;
+  // A new pet (rolled back with the rest), so records other tests or staff
+  // left on the sample pets cannot change the results.
+  const clientId = (await db.query<{ client_id: string }>(`SELECT client_id FROM patients WHERE location_id = $1 LIMIT 1`, [loc])).rows[0]!.client_id;
   const pet = (
     await db.query<{ id: string; client_id: string }>(
-      `SELECT id, client_id FROM patients WHERE location_id = $1 AND species = 'dog' AND status = 'active' ORDER BY name LIMIT 1`,
-      [loc],
+      `INSERT INTO patients (client_id, location_id, name, species, sex) VALUES ($1, $2, 'Records Test Pet', 'dog', 'male') RETURNING id, client_id`,
+      [clientId, loc],
     )
   ).rows[0]!;
   const service = (await db.query<{ id: string }>(`SELECT id FROM services WHERE location_id = $1 AND pack_service_id = 'wellness_exam'`, [loc])).rows[0]!.id;
@@ -105,6 +108,27 @@ describe.skipIf(!url)("visit records on the clinic database", () => {
       expect((await audits(db, mine.id))[0]!.changes.ai_assisted).toBe(false);
       expect((await audits(db, helped.id))[0]!.changes.ai_assisted).toBe(true);
       expect((await audits(db, rx.id))[0]!.changes.ai_assisted).toBe(true);
+    }), 120_000);
+
+  it("stores an approved AI scribe draft's origin on the note, and audits it (Modules 5 and 6)", () =>
+    withRollback(async (db, loc) => {
+      const { actor, appointmentId } = await setup(db, loc);
+      const plain = await addVisitEntry(db, { locationId: loc, appointmentId, actor, entry: { kind: "note", body: "typed by hand" } });
+      const sources = [{ table: "visit_entries" as const, id: plain.id, label: "Past note, 2026-11-10" }];
+      const scribed = await addVisitEntry(db, {
+        locationId: loc, appointmentId, actor, entry: { kind: "note", body: "Objective:\nEar less red." },
+        scribe: { draftId: "33333333-3333-4333-8333-333333333333", sources, edited: true, removed: 2 },
+      });
+      expect((await audits(db, plain.id))[0]!.changes).not.toHaveProperty("ai_scribe");
+      expect((await audits(db, scribed.id))[0]!.changes).toMatchObject({ ai_assisted: true, ai_scribe: true, scribe_edited: true, scribe_removed: 2, scribe_sources: 1 });
+      const record = await loadVisitRecord(db, loc, appointmentId);
+      expect(record.entries.find((e) => e.id === plain.id)).toMatchObject({ aiOrigin: null, aiSources: null, aiEdited: null, aiLinesRemoved: null });
+      expect(record.entries.find((e) => e.id === scribed.id)).toMatchObject({ aiOrigin: "scribe", aiSources: sources, aiEdited: true, aiLinesRemoved: 2 });
+      // The table refuses half-filled provenance, and AI origin on a recommendation.
+      await db.query("SAVEPOINT s1");
+      await expect(db.query(`UPDATE visit_entries SET ai_sources = NULL WHERE id = $1`, [scribed.id])).rejects.toThrow(/visit_entries_ai_all_or_none/);
+      await db.query("ROLLBACK TO SAVEPOINT s1");
+      await expect(db.query(`UPDATE visit_entries SET kind = 'recommendation' WHERE id = $1`, [scribed.id])).rejects.toThrow(/visit_entries_ai_note_only/);
     }), 120_000);
 
   it("keeps a follow-up date on a recommendation", () =>

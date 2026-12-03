@@ -1,7 +1,9 @@
 # AI transcription and medical scribe: roadmap
 
-Status: **Modules 0–2 done 1 Dec 2026 (dictation works end to end), not
-committed. Modules 3–7 (the RAG scribe) are a later milestone.** This feature is a change to the V1 scope (like visit records
+Status: **Modules 0–2 committed 1 Dec 2026 (aa25824). Modules 3 (SQL patient
+history context, ADR-T11), 4 (note draft), 5 (doctor approval, ADR-T12) and
+6 (provenance, ADR-T13, migration 019 on dev) built and verified 2–3 Dec 2026,
+not committed (Muhammad reviewing the code manually). All modules built.** This feature is a change to the V1 scope (like visit records
 on 26 Nov 2026) and each module needs Muhammad's approval before code starts.
 
 ## Goal
@@ -11,21 +13,41 @@ say, gets the words as text, and can ask for a structured note draft that uses
 the pet's own history. The doctor edits and explicitly approves the note. The
 AI never approves, diagnoses or prescribes.
 
-## Modules
+## Modules (renumbered 2 Dec 2026, ADR-T11)
 
 | # | Module | Output | Depends on | New tables |
 |---|---|---|---|---|
 | 0 | Architecture discovery | These docs | – | – |
-| 1 | Audio recording and upload | Browser records audio; server receives and checks it | visit page, `records.write`, mic header | none (audio not kept) or `visit_dictations` if audio is kept |
+| 1 | Audio recording and upload | Browser records audio; server receives and checks it | visit page, `records.write`, mic header | none (audio not kept) |
 | 2 | Speech-to-text | Text in the note box (draft) | 1, `lib/ai.ts` | none |
-| 3 | RAG ingestion | Chunks + embeddings of the pet's notes | visit_entries, pgvector | `record_chunks` (+ `CREATE EXTENSION vector`) |
-| 4 | RAG retrieval | Ranked, permission-checked history for one pet | 3, patient-history SQL | none |
-| 5 | Note generation | Structured draft (sections + source references) | 2, 4 | none (draft held in the page) or `visit_note_drafts` |
-| 6 | Doctor review and approval | Doctor edits, approves | 5, visit-records rules | uses `visit_entries` (+ approval columns) |
-| 7 | Persistence and audit | Saved note, audit trail, AI provenance | 6, `writeAudit` | audit entries |
+| 3 | Patient history context | `buildConsultationContext`: typed, labelled, budgeted history from SQL | visit records, patient history | none |
+| 4 | Note generation | Structured draft (sections + source references) | 2, 3 | none (draft held in the page) |
+| 5 | Doctor review and approval | Doctor edits, approves | 4, visit-records rules | uses `visit_entries` |
+| 6 | Persistence and audit | Saved note, audit trail, AI provenance (signed receipt) | 5, `writeAudit` | 019: columns on `visit_entries` |
 
-Modules 1–2 alone already give dictation (useful on their own). Modules 3–5
-add RAG. 6–7 reuse the visit-records save/audit path.
+Modules 1–2 alone give dictation. The old "RAG ingestion" and "RAG
+retrieval" modules were replaced by Module 3 (no embeddings, no vectors).
+
+```mermaid
+flowchart TD
+  A[Doctor records] --> B[Speech to text]
+  B --> C["draft action (Module 4): records.write + AI_SCRIBE"]
+  C --> D["buildConsultationContext (db)<br/>1. visit belongs to this location + pet<br/>2. parallel SQL scoped to the pet"]
+  D --> E["assembleConsultationContext (domain)<br/>label · dedupe · rank · budget"]
+  E --> F["prompt (Module 4) → LLM → draft"]
+  F --> G[Doctor edits and approves → addVisitEntry + audit]
+```
+
+## Decisions (2 Dec 2026)
+
+Module 4: SOAP + "History considered"; each line cites its items and is
+checked (Assessment and Plan from the dictation only); failing lines removed
+and counted; `records.write` may ask; 10 drafts per 10 minutes (ADR-T12).
+Module 5: approvers have `records.prescribe`; others read only; approving
+replaces the note box after a confirmation; checked again on save.
+
+SQL history context instead of RAG (ADR-T11); RAG work removed (dev undo of
+019); AI call summaries not included; `pnpm db:scribe:context` for testing.
 
 ## Decisions (1 Dec 2026)
 

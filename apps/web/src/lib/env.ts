@@ -1,7 +1,7 @@
 // Server-side configuration, checked once on first use. A missing or
 // malformed value fails loudly at startup instead of halfway through a call.
 // Never import this file from a client component.
-import type { DictationMode } from "@vetrix/domain";
+import type { DictationMode, ScribeMode } from "@vetrix/domain";
 import { z } from "zod";
 
 const optional = z
@@ -104,6 +104,10 @@ export const envSchema = z
     // made-up details until the OpenAI data-processing terms are confirmed).
     // "on": after that sign-off. Unset: test in development, off in production.
     VISIT_DICTATION: z.enum(["off", "test", "on"]).optional(),
+    // The AI scribe (note drafts from the pet's history), separate from
+    // dictation so it can stay off while dictation is on. Same values and
+    // defaults; "on" only after the OpenAI data-processing sign-off.
+    AI_SCRIBE: z.enum(["off", "test", "on"]).optional(),
     GCS_BUCKET: optional,
     // A service account key (JSON), base64-encoded, with Storage Object Admin
     // on that bucket only. Not needed on Cloud Run, which uses its own account.
@@ -192,6 +196,11 @@ export function getMessagingMode(source: Record<string, string | undefined> = pr
 /** Whether dictation is offered, and with the test-data banner. */
 export function dictationMode(env: Pick<Env, "VISIT_DICTATION" | "NODE_ENV">): DictationMode {
   return env.VISIT_DICTATION ?? (env.NODE_ENV === "production" ? "off" : "test");
+}
+
+/** Whether the AI scribe is offered, and with the test-data banner. */
+export function scribeMode(env: Pick<Env, "AI_SCRIBE" | "NODE_ENV">): ScribeMode {
+  return env.AI_SCRIBE ?? (env.NODE_ENV === "production" ? "off" : "test");
 }
 
 let cached: Env | undefined;

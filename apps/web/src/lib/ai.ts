@@ -46,6 +46,12 @@ import {
   TRIAGE_ANSWER_SCHEMA,
   type TriageRules,
   trace,
+  acceptScribeDraft,
+  buildScribePrompt,
+  sandboxScribeDraft,
+  SCRIBE_DRAFT_SCHEMA,
+  type ScribeDraft,
+  type ScribeItem,
 } from "@vetrix/domain";
 import { sandboxClassifier, type TriageClassifier } from "@vetrix/db/runtime";
 import { getVeterinaryPack } from "@vetrix/pack";
@@ -74,6 +80,7 @@ export const PROMPT_CACHE_KEY = {
   plan: "vetrix-campaign-plan",
   tidy: "vetrix-visit-tidy",
   rx: "vetrix-visit-rx",
+  scribe: "vetrix-visit-scribe",
 } as const;
 
 interface Usage {
@@ -158,7 +165,7 @@ async function askJson(
   prompt: { system: string; user: string },
   schema: { name: string; schema: object },
   log: Logger,
-  what: "understand" | "rewrite" | "campaign" | "plan" | "tidy" | "rx",
+  what: "understand" | "rewrite" | "campaign" | "plan" | "tidy" | "rx" | "scribe",
   fetchImpl: typeof fetch,
   timeoutMs = TIMEOUT_MS,
 ): Promise<Record<string, unknown> | null> {
@@ -328,6 +335,39 @@ export async function readPrescriptionLine(text: string, fetchImpl: typeof fetch
   }
   const fields = sandboxParsePrescription(text);
   return fields ? { fields, source: "sandbox" } : null;
+}
+
+// ---------- AI scribe: note draft (Module 4) ----------
+
+const SCRIBE_TIMEOUT_MS = 45_000;
+
+export type ScribeDraftOutcome =
+  | { ok: true; draft: ScribeDraft; source: "ai" | "sandbox" }
+  /** The model failed, or every line it wrote added something: the doctor keeps their own words. */
+  | { ok: false; reason: "failed" | "nothing_usable" };
+
+/**
+ * Drafts a SOAP note from the citable items (names already removed). With a
+ * key the model sorts the doctor's words; each line is checked against what
+ * it cites (acceptScribeDraft). Without a key: the Sandbox draft (unsorted).
+ * Logs carry counts and problem kinds only, never the text.
+ */
+export async function draftConsultationNote(items: ScribeItem[], historyOmitted: number, log: Logger = logger, fetchImpl: typeof fetch = fetch): Promise<ScribeDraftOutcome> {
+  const env = getEnv();
+  if (aiMode(env) !== "openai") return { ok: true, draft: sandboxScribeDraft(items, historyOmitted), source: "sandbox" };
+  const config = { apiKey: env.OPENAI_API_KEY!, model: env.OPENAI_TEXT_MODEL! };
+  const answer = await askJson(config, buildScribePrompt(items, historyOmitted), { name: "scribe_draft", schema: SCRIBE_DRAFT_SCHEMA }, log, "scribe", fetchImpl, SCRIBE_TIMEOUT_MS);
+  if (!answer) return { ok: false, reason: "failed" };
+  const accepted = acceptScribeDraft(items, answer, historyOmitted);
+  const written = Array.isArray(answer.lines) ? answer.lines.length : 0;
+  if (!accepted) {
+    log.info("scribe draft: no line passed the check", { written });
+    return { ok: false, reason: "nothing_usable" };
+  }
+  const counts: Record<string, number> = {};
+  for (const p of accepted.problems) counts[p] = (counts[p] ?? 0) + 1;
+  log.info("scribe draft checked", { written, removed: accepted.draft.removed, problems: counts });
+  return { ok: true, draft: accepted.draft, source: "ai" };
 }
 
 // ---------- Speech to text (dictation, Module 2) ----------

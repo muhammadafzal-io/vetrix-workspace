@@ -8,6 +8,7 @@ import {
   checkEligibility,
   dateRange,
   findSlots,
+  staffGap,
   ForbiddenError,
   localParts,
   offerTwo,
@@ -98,12 +99,16 @@ export async function slotsAction(input: {
     const eligibility = checkEligibility(service, patient, today);
     const warnings = eligibility.warnings.map((w) => w.message);
     if (eligibility.blocking.length > 0) return { ok: true, slots: [], suggested: [], warnings, blocked: eligibility.blocking[0]!.message };
+    const providerId = input.providerId && UUID.test(input.providerId) ? input.providerId : undefined;
+    // Setup problems (no one with the skill, wrong person chosen) are not "fully booked".
+    const gap = staffGap(data, { service, patient, providerId });
+    if (gap) return { ok: true, slots: [], suggested: [], warnings, blocked: gap };
     const slots = findSlots(data, {
       service,
       patient,
       dates: [input.date],
       notBefore: Date.now() + 5 * 60_000,
-      providerId: input.providerId && UUID.test(input.providerId) ? input.providerId : undefined,
+      providerId,
       limit: 200,
     });
     const names = new Map(data.providers.map((p) => [p.id, p.name]));
@@ -122,22 +127,24 @@ export async function slotsAction(input: {
 }
 
 /** The next days with at least one free time, for quick picking. */
-export async function nextOpenDaysAction(input: { patientId: string; serviceId: string; from: string }): Promise<string[]> {
+/** The next days with a free time (up to 6 in three weeks), or why there can be none. */
+export async function nextOpenDaysAction(input: { patientId: string; serviceId: string; from: string }): Promise<{ days: string[]; blocked: string | null }> {
   const { shell } = await allowed("schedule.manage");
-  if (!ISO_DATE.test(input.from)) return [];
+  if (!ISO_DATE.test(input.from)) return { days: [], blocked: null };
   const loc = shell.location.id;
   const [service, patient, data] = await Promise.all([
     loadService(shell.clinic, loc, uuid(input.serviceId, "service")),
     loadPatientForBooking(shell.clinic, loc, uuid(input.patientId, "pet")),
     loadSchedulingData(shell.clinic, loc, input.from, 21),
   ]);
-  if (checkEligibility(service, patient, clinicToday(shell.location.timezone)).blocking.length > 0) return [];
+  const blocking = checkEligibility(service, patient, clinicToday(shell.location.timezone)).blocking[0]?.message ?? staffGap(data, { service, patient });
+  if (blocking) return { days: [], blocked: blocking };
   const days = new Set<string>();
   for (const date of dateRange(input.from, 21)) {
     if (findSlots(data, { service, patient, dates: [date], notBefore: Date.now() + 5 * 60_000, limit: 1 }).length > 0) days.add(date);
     if (days.size >= 6) break;
   }
-  return [...days];
+  return { days: [...days], blocked: null };
 }
 
 export async function bookAction(_: ActionResult | null, f: FormData): Promise<ActionResult> {

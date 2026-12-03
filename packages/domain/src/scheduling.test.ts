@@ -5,6 +5,7 @@ import {
   findSlotsByProvider,
   localParts,
   offerTwo,
+  staffGap,
   zonedInstant,
   type Hold,
   type PatientForBooking,
@@ -214,5 +215,35 @@ describe("eligibility", () => {
   it("turns clinical history needs into warnings for staff", () => {
     const xray = service({ name: "Radiographs", prerequisites: { doctor_ordered: true } });
     expect(checkEligibility(xray, dog, DAY)).toEqual({ blocking: [], warnings: [expect.objectContaining({ ruleId: "prereq.doctor_ordered" })] });
+  });
+});
+
+describe("why no one can be booked", () => {
+  const rabbit: PatientForBooking = { ...dog, species: "rabbit" };
+  const nailTrim = service({ name: "Nail trim", providerRole: "technician", alsoRoles: ["assistant"], requiresDoctorOnPremises: false, species: ["dog", "cat", "rabbit"] });
+  const techs = clinic({ providers: [provider({}), provider({ id: "t1", name: "Marcus Bell", role: "technician", skills: [] })] });
+
+  it("names the missing exotics skill for a rabbit, and finds no slots", () => {
+    expect(find(techs, nailTrim, rabbit)).toHaveLength(0);
+    expect(staffGap(techs, { service: nailTrim, patient: rabbit })).toBe(
+      "No technician or assistant here has the exotics skill needed for a rabbit. Check the pet's species, or add the skill to a schedule profile on the Team page.",
+    );
+  });
+
+  it("is null when someone can do the visit, and blames the chosen person only if others can", () => {
+    expect(staffGap(techs, { service: nailTrim, patient: dog })).toBeNull();
+    expect(staffGap(techs, { service: nailTrim, patient: dog, providerId: "t1" })).toBeNull();
+    expect(staffGap(techs, { service: nailTrim, patient: dog, providerId: "dr1" })).toBe(
+      "Nail trim is booked with a technician or assistant, and Dr. Marsh is a doctor. Choose another team member or Anyone available.",
+    );
+    const exotic = clinic({ providers: [provider({ id: "t1", name: "Marcus Bell", role: "technician", skills: [] }), provider({ id: "t2", name: "Priya Nair", role: "technician", skills: ["exotics"] })] });
+    expect(staffGap(exotic, { service: nailTrim, patient: rabbit })).toBeNull();
+    expect(staffGap(exotic, { service: nailTrim, patient: rabbit, providerId: "t1" })).toBe(
+      "Marcus Bell doesn't have the exotics skill needed for a rabbit. Choose another team member or Anyone available.",
+    );
+  });
+
+  it("says when no one with the role is bookable", () => {
+    expect(staffGap(clinic(), { service: nailTrim, patient: dog })).toBe("No bookable technician or assistant is on the schedule for Nail trim.");
   });
 });

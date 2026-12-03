@@ -4,7 +4,7 @@
 // (who may write, edit window, doctor-only prescriber, real image type, size)
 // is checked again on the server in @vetrix/domain.
 import { useActionState, useEffect, useState, useTransition } from "react";
-import { CheckCircle2, ImagePlus, Loader2, Pencil, Sparkles, Trash2, Wand2, X } from "lucide-react";
+import { CheckCircle2, ImagePlus, Info, Loader2, Sparkles, Trash2, Wand2, X } from "lucide-react";
 import { appendDictation, PRESCRIPTION_ROUTE_LABEL, PRESCRIPTION_ROUTES, VISIT_AI_MAX_INPUT, VISIT_PHOTO_LIMITS, VISIT_RECORD_LIMITS, type ParsedPrescription } from "@vetrix/domain";
 import { FormField } from "@/components/patterns/form-field";
 import { Alert } from "@/components/ui/alert";
@@ -18,6 +18,7 @@ import { cn } from "@/lib/utils";
 import { fieldError, FormError, SubmitButton } from "@/features/clients/form-bits";
 import { DictateButton, type DictateFn } from "./dictate-button";
 import { dictationLog } from "./dictation-debug";
+import { ScribeDraftButton, type ScribeProps } from "./scribe-panel";
 
 type Action = (state: ActionResult | null, form: FormData) => Promise<ActionResult>;
 type AiDraft<T> = { ok: true; draft: T; source: "ai" | "sandbox" } | { ok: false; error: string };
@@ -47,12 +48,15 @@ export function EntryForm({
   today,
   tidy,
   dictation,
+  scribe,
 }: {
   action: Action;
   today: string;
   tidy?: TidyFn;
   /** Shown only when dictation is switched on and the person may write records. */
   dictation?: { dictate: DictateFn; testOnly: boolean };
+  /** "Draft note" (AI scribe), shown on notes when AI_SCRIBE is not off. */
+  scribe?: ScribeProps;
 }) {
   const [state, formAction] = useActionState(action, null);
   const [kind, setKind] = useState(valueOf(state, "kind") ?? "note");
@@ -68,33 +72,43 @@ export function EntryForm({
     >
       <Saved state={state} />
       <FormError state={state} fields={["body", "followUpOn", "kind"]} />
-      <fieldset className="flex flex-wrap gap-2">
+      <fieldset className="inline-flex w-fit rounded-lg border bg-muted/50 p-0.5">
         <legend className="sr-only">Type</legend>
         {(["note", "recommendation"] as const).map((k) => (
-          <label key={k} className={cn("flex cursor-pointer items-center gap-2 rounded-full border px-3 py-1.5 text-small font-medium", kind === k && "border-primary bg-primary/5 text-primary")}>
-            <input type="radio" name="kind" value={k} checked={kind === k} onChange={() => setKind(k)} className="size-4 accent-[var(--primary)]" />
+          <label
+            key={k}
+            className={cn(
+              "flex cursor-pointer items-center rounded-md px-3 py-1.5 text-small font-medium text-muted-foreground transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ring",
+              kind === k && "bg-card text-foreground shadow-card",
+            )}
+          >
+            <input type="radio" name="kind" value={k} checked={kind === k} onChange={() => setKind(k)} className="sr-only" />
             {k === "note" ? "Note" : "Recommendation"}
           </label>
         ))}
       </fieldset>
-      <FormField label={kind === "note" ? "Note" : "Recommendation"} error={fieldError(state, "body")}>
+      <FormField label={kind === "note" ? "What you saw and did" : "What the owner should do"} error={fieldError(state, "body")}>
         {(f) => (
           <TidyableText
             field={f}
             kind={kind}
             tidy={tidy}
             dictation={dictation}
+            scribe={kind === "note" ? scribe : undefined}
+            restoredReceipt={valueOf(state, "scribeReceipt") || null}
             defaultValue={valueOf(state, "body") ?? ""}
-            placeholder={kind === "note" ? "What you saw, what you did. Shorthand is fine." : "What the owner should do at home, when to come back"}
+            placeholder={kind === "note" ? "Findings, what was done, what you decided. Shorthand is fine, or press Dictate." : "Care at home, medicines already prescribed, when to come back"}
           />
         )}
       </FormField>
-      {kind === "recommendation" && (
-        <FormField label="Follow-up date (optional)" hint="For example a recheck in two weeks." error={fieldError(state, "followUpOn")} className="max-w-56">
-          {(f) => <Input {...f} type="date" name="followUpOn" min={today} defaultValue={valueOf(state, "followUpOn")} />}
-        </FormField>
-      )}
-      <div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        {kind === "recommendation" ? (
+          <FormField label="Follow-up date (optional)" hint="For example a recheck in two weeks." error={fieldError(state, "followUpOn")} className="max-w-56">
+            {(f) => <Input {...f} type="date" name="followUpOn" min={today} defaultValue={valueOf(state, "followUpOn")} />}
+          </FormField>
+        ) : (
+          <span />
+        )}
         <SubmitButton pendingText="Saving…">Save {kind === "note" ? "note" : "recommendation"}</SubmitButton>
       </div>
     </form>
@@ -111,6 +125,8 @@ function TidyableText({
   kind,
   tidy,
   dictation,
+  scribe,
+  restoredReceipt = null,
   defaultValue,
   placeholder,
 }: {
@@ -118,6 +134,9 @@ function TidyableText({
   kind: string;
   tidy?: TidyFn;
   dictation?: { dictate: DictateFn; testOnly: boolean };
+  scribe?: ScribeProps;
+  /** After a failed save, the draft receipt sent with it, so a retry keeps it. */
+  restoredReceipt?: string | null;
   defaultValue: string;
   placeholder?: string;
 }) {
@@ -126,6 +145,10 @@ function TidyableText({
   const [draft, setDraft] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [used, setUsed] = useState(false);
+  // The server's signed receipt for an approved AI scribe draft in the box (Modules 5 and 6).
+  const [receipt, setReceipt] = useState<string | null>(restoredReceipt);
+  // "Dictate SOAP": bumped after dictated words land in the box, to start a draft.
+  const [draftRequest, setDraftRequest] = useState(0);
   const [busy, start] = useTransition();
   const ask = () =>
     start(async () => {
@@ -134,41 +157,98 @@ function TidyableText({
       if (r.ok) setDraft(r.draft);
       else setProblem(r.error);
     });
+  const testing = Boolean(dictation?.testOnly || scribe?.testOnly);
+  const hasTools = Boolean(dictation || tidy || scribe);
   return (
     <div className="grid gap-2">
-      <Textarea
-        {...field}
-        name="body"
-        required
-        maxLength={VISIT_RECORD_LIMITS.entryChars}
-        value={value}
-        onChange={(e) => setValue(e.target.value)}
-        placeholder={placeholder}
-        className="min-h-28"
-      />
+      {testing && (
+        <p className="rounded-md border border-warning/40 bg-warning-soft px-2.5 py-1.5 text-caption text-warning-text">
+          AI tools are in testing: use test pets and made-up details only.
+        </p>
+      )}
+      {/* The text box and its AI tools are one block, like a message composer. */}
+      <div className="rounded-lg border border-input bg-card shadow-card focus-within:ring-2 focus-within:ring-ring">
+        <Textarea
+          {...field}
+          name="body"
+          required
+          maxLength={VISIT_RECORD_LIMITS.entryChars}
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+          placeholder={placeholder}
+          className="min-h-36 resize-y rounded-b-none border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+        />
+        {hasTools && (
+          <div className="flex flex-wrap items-center gap-1.5 rounded-b-lg border-t bg-muted/40 p-2">
+            {dictation && (
+              <DictateButton
+                className="contents"
+                banner={false}
+                auto={scribe ? { label: "Dictate SOAP", onAdded: () => setDraftRequest((n) => n + 1) } : undefined}
+                dictate={dictation.dictate}
+                testOnly={dictation.testOnly}
+                onText={(text) => {
+                  setValue((v) => {
+                    const next = appendDictation(v, text, VISIT_RECORD_LIMITS.entryChars);
+                    dictationLog(`TidyableText onText → appendDictation: box ${v.length} chars + dictated ${text.length} chars → ${next.length} chars; hidden field dictated=1`);
+                    return next;
+                  });
+                  setDictated(true);
+                }}
+              />
+            )}
+            {tidy && (
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={busy || !value.trim() || value.length > VISIT_AI_MAX_INPUT}
+                title={!value.trim() ? "Type or dictate first" : "Reword your text into clear sentences"}
+                onClick={ask}
+              >
+                {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Sparkles aria-hidden />} Tidy
+              </Button>
+            )}
+            {scribe && (
+              <ScribeDraftButton
+                className="contents"
+                scribe={scribe}
+                draftRequest={draftRequest}
+                text={value}
+                onApprove={(note, signed) => {
+                  setValue(note);
+                  setReceipt(signed);
+                }}
+              />
+            )}
+            <span className="ml-auto hidden text-caption text-muted-foreground sm:inline">{value.length > 0 ? `${value.length.toLocaleString("en-US")} characters` : ""}</span>
+          </div>
+        )}
+      </div>
+      {dictation && kind === "note" && (
+        // The recording has no speaker labels (dictation, not a recorded conversation):
+        // phrasing is how the draft tells the owner's words from the doctor's.
+        <p className="flex items-start gap-1.5 rounded-md bg-primary/5 px-2.5 py-1.5 text-caption text-foreground">
+          <Info className="mt-px size-3.5 shrink-0 text-primary" aria-hidden />
+          <span>
+            Dictate is for your own words, not the conversation: narrate what you found and decided. Start what the owner told you with
+            &ldquo;Owner says…&rdquo; so it stays under Subjective and is never treated as your assessment.
+          </span>
+        </p>
+      )}
+      {hasTools && (
+        <p className="text-caption text-muted-foreground">
+          {[dictation && (scribe ? "Dictate SOAP turns speech into text and drafts the note" : "Dictate turns speech into text"), tidy && "Tidy rewords only", scribe && "Draft SOAP note sorts your words"].filter(Boolean).join(" · ")}. The AI never
+          adds findings, medicines or doses, and nothing is saved until you press Save.
+        </p>
+      )}
       <input type="hidden" name="aiAssisted" value={used ? "1" : ""} />
       <input type="hidden" name="dictated" value={dictated ? "1" : ""} />
-      {dictation && (
-        <DictateButton
-          dictate={dictation.dictate}
-          testOnly={dictation.testOnly}
-          onText={(text) => {
-            setValue((v) => {
-              const next = appendDictation(v, text, VISIT_RECORD_LIMITS.entryChars);
-              dictationLog(`TidyableText onText → appendDictation: box ${v.length} chars + dictated ${text.length} chars → ${next.length} chars; hidden field dictated=1`);
-              return next;
-            });
-            setDictated(true);
-          }}
-        />
-      )}
-      {tidy && (
-        <div className="flex flex-wrap items-center gap-2">
-          <Button type="button" variant="outline" size="sm" disabled={busy || !value.trim() || value.length > VISIT_AI_MAX_INPUT} onClick={ask}>
-            {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Sparkles aria-hidden />} Tidy with AI
-          </Button>
-          <span className="text-caption text-muted-foreground">Rewords your text only. It never adds findings, medicines or doses.</span>
-        </div>
+      {receipt && <input type="hidden" name="scribeReceipt" value={receipt} />}
+      {receipt && (
+        <p className="flex items-center gap-1.5 text-caption font-medium text-primary">
+          <CheckCircle2 className="size-3.5" aria-hidden /> Approved AI scribe draft in the note. Check it, then press Save note.
+        </p>
       )}
       {problem && <p className="text-caption text-destructive">{problem}</p>}
       {draft && (
@@ -199,21 +279,28 @@ function TidyableText({
   );
 }
 
-export function EntryEdit({ action, body, followUpOn, isRecommendation, tidy }: { action: Action; body: string; followUpOn: string | null; isRecommendation: boolean; tidy?: TidyFn }) {
-  const [open, setOpen] = useState(false);
+/** Edit an entry (the author, within 24 hours). Opened from the entry's ⋯ menu. */
+export function EntryEditForm({
+  action,
+  body,
+  followUpOn,
+  isRecommendation,
+  tidy,
+  onClose,
+}: {
+  action: Action;
+  body: string;
+  followUpOn: string | null;
+  isRecommendation: boolean;
+  tidy?: TidyFn;
+  onClose: () => void;
+}) {
   const [state, formAction] = useActionState(action, null);
   useEffect(() => {
-    if (state?.ok) setOpen(false);
-  }, [state]);
-  if (!open) {
-    return (
-      <Button type="button" variant="ghost" size="sm" onClick={() => setOpen(true)}>
-        <Pencil aria-hidden /> Edit
-      </Button>
-    );
-  }
+    if (state?.ok) onClose();
+  }, [state, onClose]);
   return (
-    <form key={JSON.stringify(state)} action={formAction} className="grid w-full gap-3">
+    <form key={JSON.stringify(state)} action={formAction} className="grid w-full gap-3 rounded-lg border bg-muted/30 p-3">
       <FormError state={state} fields={["body", "followUpOn"]} />
       <FormField label="Edit" error={fieldError(state, "body")}>
         {(f) => <TidyableText field={f} kind={isRecommendation ? "recommendation" : "note"} tidy={tidy} defaultValue={valueOf(state, "body") ?? body} />}
@@ -225,7 +312,7 @@ export function EntryEdit({ action, body, followUpOn, isRecommendation, tidy }: 
       )}
       <div className="flex gap-2">
         <SubmitButton pendingText="Saving…">Save changes</SubmitButton>
-        <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+        <Button type="button" variant="ghost" onClick={onClose}>
           Cancel
         </Button>
       </div>
@@ -235,25 +322,20 @@ export function EntryEdit({ action, body, followUpOn, isRecommendation, tidy }: 
 
 // ---------- Remove (void) ----------
 
-export function RemoveRecord({ action, what }: { action: Action; what: string }) {
-  const [open, setOpen] = useState(false);
+/** Remove a record with a reason. It is hidden, never deleted. Opened from the ⋯ menu. */
+export function RemoveRecordForm({ action, what, onClose }: { action: Action; what: string; onClose: () => void }) {
   const [state, formAction] = useActionState(action, null);
-  if (!open) {
-    return (
-      <Button type="button" variant="ghost" size="sm" className="justify-self-start text-destructive hover:text-destructive" onClick={() => setOpen(true)}>
-        <Trash2 aria-hidden /> Remove
-      </Button>
-    );
-  }
   return (
-    <form action={formAction} className="grid w-full gap-2 rounded-md border border-destructive/30 bg-danger-soft p-3">
+    <form action={formAction} className="grid w-full gap-2 rounded-lg border border-destructive/30 bg-danger-soft p-3">
       <FormError state={state} fields={["reason"]} />
       <FormField label={`Why is this ${what} being removed?`} hint="It is hidden, not deleted: the record history keeps it with your reason." error={fieldError(state, "reason")}>
         {(f) => <Input {...f} name="reason" required minLength={3} maxLength={VISIT_RECORD_LIMITS.voidReasonChars} placeholder="For example: added to the wrong pet" autoFocus />}
       </FormField>
       <div className="flex gap-2">
-        <SubmitButton pendingText="Removing…">Remove</SubmitButton>
-        <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
+        <SubmitButton pendingText="Removing…" variant="destructive">
+          <Trash2 aria-hidden /> Remove {what}
+        </SubmitButton>
+        <Button type="button" variant="ghost" onClick={onClose}>
           <X aria-hidden /> Cancel
         </Button>
       </div>

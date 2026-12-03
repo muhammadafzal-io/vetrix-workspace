@@ -1,5 +1,10 @@
 # RAG learning notes (with Vetrix examples)
 
+> **2 Dec 2026:** Vetrix does **not** use RAG, embeddings or vector search for
+> the scribe (ADR-T11). The pet's history comes from plain SQL. The RAG
+> sections below are kept as learning material: what it is, and why it was
+> not the right tool here. See "Module 3 concepts" at the end.
+
 ## Speech-to-text
 Audio in, words out. A doctor says "Tiger, left front paw, mild redness
 between toes"; the model returns that text. Mistakes happen most on drug
@@ -147,3 +152,47 @@ second of that are not sent.
 `transcribeAudio` tries once more after a timeout, a network error, 429
 (busy) or 5xx (server error): those can be different a second later. A 400
 (bad audio) or 401 (bad key) will be the same again, so they are final.
+
+# Module 3 concepts (SQL patient history context, 2 Dec 2026)
+
+## Context window and token budget
+The model reads a limited amount of text per request. We give the history a
+budget (`SCRIBE_CONTEXT.maxHistoryChars` = 12,000 characters ≈ 3,000 tokens;
+English is about 4 characters per token). Small, always-useful facts go in
+first (alerts, vaccines, weights, prescriptions); past notes fill the rest.
+`omitted.notes` says how many did not fit, so nobody mistakes a partial
+history for the whole one.
+
+## Ranking without embeddings
+Each past note gets a score: newer is higher; +0.6 per meaningful word it
+shares with today's dictation and booking reason (up to 5); +0.5 for the same
+kind of visit (dental and dental); +2 for a recommendation whose follow-up
+date is this visit. Example: today "itchy paw again" → last year's "Red,
+itchy paws; licking between toes" beats last month's "Rabies vaccine given"
+when only one fits. `keyTerms` drops common words and trims endings
+("licking" → "lick", "paws" → "paw") so small differences still match.
+
+## Why SQL instead of vectors here
+Embeddings find text with a similar meaning across large collections. One
+pet has tens of records, mostly structured (dates, doses, due states), which
+SQL answers exactly. Vectors would add an OpenAI call, a second copy of
+clinical meaning to keep in sync on edit and void, and results that are hard
+to explain. If word matching proves too weak, Postgres full-text search
+(`to_tsvector`, `ts_rank`) is the next step, still SQL.
+
+## Current vs history (clinical safety)
+`current.doctorDictated` is what the doctor said today; `current.ownerReported`
+is the booking reason (not examined); `current.recordedToday` is already saved
+on this visit; everything under `history` is a past record. The next module's
+prompt may base Assessment and Plan only on the doctor's words today.
+
+## Source references
+Every item keeps `{ table, id }` and its date, so a draft can say "from the
+24 Nov visit" and the doctor can open the original.
+
+## Undoing an applied migration safely
+The migration runner refuses to run when a migration it recorded has no file
+any more. So removing one means: drop what it created, delete its record in
+`vetrix_meta.schema_migrations` and in the registry (`tenant_migrations`,
+`schema_version`), then delete the file. Only safe when no shared database
+ran it; otherwise write a new forward migration instead.

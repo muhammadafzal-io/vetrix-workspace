@@ -155,8 +155,8 @@ export interface HealthSummary {
   visits: { completed: number; noShows: number; cancelled: number; upcoming: number };
   lastVisit: { date: string; service: string } | null;
   nextVisit: { date: string; service: string; appointmentId: string } | null;
-  vaccines: { name: string; administeredAt: string; dueAt: string; state: "overdue" | "due_soon" | "current" }[];
-  prevention: { product: string; supplyEndAt: string; state: "ended" | "ending_soon" | "current" }[];
+  vaccines: { id: string; name: string; administeredAt: string; dueAt: string; state: "overdue" | "due_soon" | "current" }[];
+  prevention: { id: string; product: string; supplyEndAt: string; state: "ended" | "ending_soon" | "current" }[];
   latestWeight: { kg: number; measuredOn: string } | null;
 }
 
@@ -187,15 +187,15 @@ export async function patientHealthSummary(db: SqlClient, locationId: string, pa
       [patientId, locationId],
     ),
     // The latest record of each vaccine: that one sets the due date.
-    db.query<{ name: string; administered_at: string; due_at: string }>(
-      `SELECT DISTINCT ON (v.vaccine_id) vt.name, to_char(v.administered_at, 'YYYY-MM-DD') AS administered_at, to_char(v.due_at, 'YYYY-MM-DD') AS due_at
+    db.query<{ id: string; name: string; administered_at: string; due_at: string }>(
+      `SELECT DISTINCT ON (v.vaccine_id) v.id, vt.name, to_char(v.administered_at, 'YYYY-MM-DD') AS administered_at, to_char(v.due_at, 'YYYY-MM-DD') AS due_at
        FROM vaccine_records v JOIN vaccine_types vt ON vt.id = v.vaccine_id
        WHERE v.patient_id = $1
        ORDER BY v.vaccine_id, v.administered_at DESC`,
       [patientId],
     ),
-    db.query<{ product: string; supply_end_at: string }>(
-      `SELECT DISTINCT ON (product_type) product_name AS product, to_char(supply_end_at, 'YYYY-MM-DD') AS supply_end_at
+    db.query<{ id: string; product: string; supply_end_at: string }>(
+      `SELECT DISTINCT ON (product_type) id, product_name AS product, to_char(supply_end_at, 'YYYY-MM-DD') AS supply_end_at
        FROM prevention_products WHERE patient_id = $1
        ORDER BY product_type, supply_end_at DESC`,
       [patientId],
@@ -214,6 +214,7 @@ export async function patientHealthSummary(db: SqlClient, locationId: string, pa
     nextVisit: next.rows[0] ? { date: next.rows[0].date, service: next.rows[0].service, appointmentId: next.rows[0].appointment_id } : null,
     vaccines: vaccines.rows
       .map((v) => ({
+        id: v.id,
         name: v.name,
         administeredAt: v.administered_at,
         dueAt: v.due_at,
@@ -221,6 +222,7 @@ export async function patientHealthSummary(db: SqlClient, locationId: string, pa
       }))
       .sort((a, b) => a.dueAt.localeCompare(b.dueAt)),
     prevention: prevention.rows.map((p) => ({
+      id: p.id,
       product: p.product,
       supplyEndAt: p.supply_end_at,
       state: (p.supply_end_at < today ? "ended" : p.supply_end_at <= addDays(today, 14) ? "ending_soon" : "current") as HealthSummary["prevention"][number]["state"],
@@ -236,16 +238,16 @@ function addDays(date: string, days: number): string {
 }
 
 /** Weights oldest first, for the trend chart (the last 24 measurements). */
-export async function weightHistory(db: SqlClient, locationId: string, patientId: string): Promise<{ measuredOn: string; kg: number; source: string }[]> {
+export async function weightHistory(db: SqlClient, locationId: string, patientId: string): Promise<{ id: string; measuredOn: string; kg: number; source: string }[]> {
   await assertPet(db, locationId, patientId);
-  const { rows } = await db.query<{ measured_on: string; kg: string; source: string }>(
+  const { rows } = await db.query<{ id: string; measured_on: string; kg: string; source: string }>(
     `SELECT * FROM (
-       SELECT to_char(measured_on, 'YYYY-MM-DD') AS measured_on, weight_kg::text AS kg, source, measured_on AS d, created_at
+       SELECT id, to_char(measured_on, 'YYYY-MM-DD') AS measured_on, weight_kg::text AS kg, source, measured_on AS d, created_at
        FROM patient_weights WHERE patient_id = $1 ORDER BY measured_on DESC, created_at DESC LIMIT 24
      ) w ORDER BY d, created_at`,
     [patientId],
   );
-  return rows.map((r) => ({ measuredOn: r.measured_on, kg: Number(r.kg), source: r.source }));
+  return rows.map((r) => ({ id: r.id, measuredOn: r.measured_on, kg: Number(r.kg), source: r.source }));
 }
 
 export interface HistoryEntry {

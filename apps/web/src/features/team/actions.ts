@@ -4,7 +4,8 @@
 // Only people with staff.manage at the active location.
 import { revalidatePath } from "next/cache";
 import { ForbiddenError, isRoleKey, RuleViolationError, ValidationError } from "@vetrix/domain";
-import { addOrganizationMember, ensurePlatformUser, setStaffRole, setStaffStatus, upsertStaffMember, withTransaction, type Actor } from "@vetrix/db/runtime";
+import { addOrganizationMember, ensurePlatformUser, linkDoctor, setProviderSkills, setStaffRole, setStaffStatus, upsertStaffMember, withTransaction, type Actor } from "@vetrix/db/runtime";
+import { getVeterinaryPack } from "@vetrix/pack";
 import { formValues, toActionError, type ActionResult } from "@/lib/action-result";
 import { auth } from "@/lib/auth";
 import { getEnv } from "@/lib/env";
@@ -88,6 +89,24 @@ export async function changeRoleAction(staffUserId: string, _: ActionResult | nu
   return { ok: true, message: "Role updated." };
 }
 
+/**
+ * Links a login to a doctor profile here, or unlinks it (empty choice). Only a
+ * linked doctor may approve AI scribe drafts (phase 2, ADR-T14).
+ */
+export async function linkDoctorAction(staffUserId: string, _: ActionResult | null, form: FormData): Promise<ActionResult> {
+  try {
+    const { shell, actor } = await manager();
+    if (!UUID.test(staffUserId)) throw new ValidationError("Choose a person.");
+    const raw = String(form.get("providerId") ?? "");
+    if (raw && !UUID.test(raw)) throw new ValidationError("Choose a doctor.");
+    await withTransaction(shell.clinic, (tx) => linkDoctor(tx, { locationId: shell.location.id, staffUserId, providerId: raw || null, actor }));
+  } catch (error) {
+    return toActionError(error);
+  }
+  revalidatePath("/team");
+  return { ok: true, message: "Doctor link updated." };
+}
+
 export async function setStatusAction(staffUserId: string, status: "active" | "disabled"): Promise<ActionResult> {
   try {
     const { shell, actor } = await manager();
@@ -100,4 +119,19 @@ export async function setStatusAction(staffUserId: string, status: "active" | "d
   }
   revalidatePath("/team");
   return { ok: true, message: status === "disabled" ? "Access turned off." : "Access turned back on." };
+}
+
+/** Saves the ticked skills on one schedule profile (the pack decides which a role may hold). */
+export async function setSkillsAction(providerId: string, _: ActionResult | null, form: FormData): Promise<ActionResult> {
+  try {
+    const { shell, actor } = await manager();
+    if (!UUID.test(providerId)) throw new ValidationError("Choose a schedule profile.");
+    const skills = form.getAll("skill").map(String);
+    const catalog = getVeterinaryPack().resources.skills;
+    await withTransaction(shell.clinic, (tx) => setProviderSkills(tx, { locationId: shell.location.id, providerId, skills, catalog, actor }));
+  } catch (error) {
+    return toActionError(error);
+  }
+  revalidatePath("/team");
+  return { ok: true, message: "Skills saved." };
 }

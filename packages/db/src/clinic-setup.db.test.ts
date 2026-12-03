@@ -107,7 +107,8 @@ describe.skipIf(!registryUrl || !clinicUrl)("adding a clinic", () => {
       // Retry: picks up where it stopped. Neon is not asked for a second project.
       failConnect = false;
       await runClinicSetup(registry, tenantId, deps);
-      expect(neonCalls).toEqual(["POST /api/v2/projects"]);
+      // Exactly one project was created (the organization lookup before it is a read).
+      expect(neonCalls.filter((c) => c.startsWith("POST"))).toEqual(["POST /api/v2/projects"]);
       row = (await listClinics(registry)).find((c) => c.slug === SLUG)!;
       expect(row).toMatchObject({ status: "active", lastError: null, ownerEmail: OWNER });
       expect(row.schemaVersion).toMatch(/^\d{3}_/);
@@ -125,7 +126,7 @@ describe.skipIf(!registryUrl || !clinicUrl)("adding a clinic", () => {
       await runClinicSetup(registry, tenantId, deps);
 
       await withClient(scratchUrl(), async (clinic) => {
-        expect((await publicTables(clinic)).length).toBe(70);
+        expect((await publicTables(clinic)).length).toBe(71); // clinic tables through 019 (CLAUDE.md, EXPECTED_TABLES in cli.ts)
         const n = async (sql: string) => Number((await clinic.query<{ n: string }>(sql)).rows[0]!.n);
         expect(await n(`SELECT count(*) AS n FROM locations WHERE status = 'onboarding' AND vertical_locked`)).toBe(1);
         expect(await n(`SELECT count(*) AS n FROM services`)).toBeGreaterThan(10);

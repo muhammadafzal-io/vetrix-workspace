@@ -13,6 +13,8 @@ import {
   validateVisitPhoto,
   validateVoidReason,
   type PrescriptionInput,
+  type ScribeProvenance,
+  type ScribeSourceRecord,
   type VisitEntryInput,
   type VisitEntryKind,
   type VisitPhotoInput,
@@ -113,6 +115,11 @@ export interface VisitEntryRow extends Voidable {
   authorName: string | null;
   createdAt: Date;
   updatedAt: Date;
+  /** "scribe" when the note started as an approved AI scribe draft (migration 019); null: written by staff. */
+  aiOrigin: "scribe" | null;
+  aiSources: ScribeSourceRecord[] | null;
+  aiEdited: boolean | null;
+  aiLinesRemoved: number | null;
 }
 
 export interface VisitPrescriptionRow extends Voidable {
@@ -167,7 +174,8 @@ export async function loadVisitRecord(
   const [entries, prescriptions, photos, doctors] = await Promise.all([
     db.query<VisitEntryRow>(
       `SELECT t.id, t.kind, t.body, to_char(t.follow_up_on, 'YYYY-MM-DD') AS "followUpOn", t.author_id AS "authorId",
-              su.display_name AS "authorName", t.created_at AS "createdAt", t.updated_at AS "updatedAt", ${VOID_COLUMNS}
+              su.display_name AS "authorName", t.created_at AS "createdAt", t.updated_at AS "updatedAt",
+              t.ai_origin AS "aiOrigin", t.ai_sources AS "aiSources", t.ai_edited AS "aiEdited", t.ai_lines_removed AS "aiLinesRemoved", ${VOID_COLUMNS}
        FROM visit_entries t LEFT JOIN staff_users su ON su.id = t.author_id
        WHERE t.appointment_id = $1 AND t.location_id = $2 ${live}
        ORDER BY t.created_at, t.id`,
@@ -233,23 +241,48 @@ export async function visitRecordCounts(
 /** Adds a note or recommendation. Run in a transaction. */
 export async function addVisitEntry(
   db: SqlClient,
-  input: { locationId: string; appointmentId: string; entry: VisitEntryInput; actor: Actor; aiAssisted?: boolean; dictated?: boolean },
+  input: {
+    locationId: string; appointmentId: string; entry: VisitEntryInput; actor: Actor; aiAssisted?: boolean; dictated?: boolean;
+    /** Set when the text is an AI scribe draft a doctor approved (receipt checked by the caller). */
+    scribe?: (ScribeProvenance & { approverProviderId?: string }) | null;
+  },
 ): Promise<{ id: string }> {
   trace("db", "db/visit-records.ts › addVisitEntry", `→ add ${input.entry.kind} to visit ${input.appointmentId.slice(0, 8)} (aiAssisted ${input.aiAssisted === true}, dictated ${input.dictated === true})`);
   const visit = await recordableVisit(db, input.locationId, input.appointmentId);
   const e = validateVisitEntry(input.entry, await clinicToday(db, input.locationId));
+  const sc = input.scribe ?? null;
   const { rows } = await db.query<{ id: string }>(
-    `INSERT INTO visit_entries (location_id, appointment_id, patient_id, kind, body, follow_up_on, author_id)
-     VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-    [input.locationId, visit.id, visit.patientId, e.kind, e.body, e.followUpOn, staffId(input.actor)],
+    `INSERT INTO visit_entries (location_id, appointment_id, patient_id, kind, body, follow_up_on, author_id,
+                                ai_origin, ai_sources, ai_edited, ai_lines_removed)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11) RETURNING id`,
+    [
+      input.locationId, visit.id, visit.patientId, e.kind, e.body, e.followUpOn, staffId(input.actor),
+      sc ? "scribe" : null, sc ? JSON.stringify(sc.sources) : null, sc ? sc.edited : null, sc ? sc.removed : null,
+    ],
   );
   const id = rows[0]!.id;
   trace("db", "db/visit-records.ts › addVisitEntry", `← INSERT visit_entries → id ${id.slice(0, 8)} (${e.body.length} chars)`);
   await writeAudit(db, {
     locationId: input.locationId, actor: input.actor, action: `visit_${e.kind}.added`, entityType: "visit_entry", entityId: id,
-    changes: { appointment_id: visit.id, kind: e.kind, length: e.body.length, follow_up_on: e.followUpOn, ai_assisted: input.aiAssisted === true, dictated: input.dictated === true },
+    changes: { appointment_id: visit.id, kind: e.kind, length: e.body.length, follow_up_on: e.followUpOn, ai_assisted: input.aiAssisted === true || !!input.scribe, dictated: input.dictated === true,
+      ...(sc ? { ai_scribe: true, scribe_draft_id: sc.draftId, scribe_edited: sc.edited, scribe_removed: sc.removed, scribe_sources: sc.sources.length, scribe_approved_by_provider: sc.approverProviderId ?? null } : {}),
+    },
   });
   return { id };
+}
+
+/**
+ * Audit entry for an AI scribe draft (Module 6), approved or not: who asked,
+ * which records it cited, how many lines were removed. No text.
+ */
+export async function recordScribeDraft(
+  db: SqlClient,
+  input: { locationId: string; actor: Actor; appointmentId: string; draftId: string; source: "ai" | "sandbox"; sources: ScribeSourceRecord[]; removed: number },
+): Promise<void> {
+  await writeAudit(db, {
+    locationId: input.locationId, actor: input.actor, action: "scribe_draft.created", entityType: "appointment", entityId: input.appointmentId,
+    changes: { draft_id: input.draftId, source: input.source, lines_removed: input.removed, cited: input.sources.map((s) => `${s.table}:${s.id}`) },
+  });
 }
 
 async function lockEntry(db: SqlClient, locationId: string, entryId: string) {

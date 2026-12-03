@@ -102,11 +102,16 @@ describe.skipIf(!url)("booking on the clinic database", () => {
       const { euthanasia, dogs } = await ids(db, loc.id);
       const rule = await db.query<{ id: string }>(`SELECT id FROM reminder_rules WHERE location_id = $1 LIMIT 1`, [loc.id]);
       await db.query(`INSERT INTO reminders (rule_id, patient_id, due_at) VALUES ($1, $2, '2027-01-01')`, [rule.rows[0]!.id, dogs[2]!]);
+      // The sample pet may already have open reminders from real reminder runs: all of them pause.
+      const open = async () => (await db.query<{ id: string }>(`SELECT id FROM reminders WHERE patient_id = $1 AND status = 'open'`, [dogs[2]!])).rows.map((x) => x.id);
+      const openBefore = await open();
+      expect(openBefore.length).toBeGreaterThan(0);
       const { slots, today } = await slotsFor(db, loc, euthanasia, dogs[2]!);
       expect(slots.length).toBeGreaterThan(0);
       const booked = await bookAppointment(db, { locationId: loc.id, patientId: dogs[2]!, serviceId: euthanasia, start: slots[0]!.start, bookedBy: "staff", actor, today });
-      expect(booked.remindersPaused).toBe(1);
-      const r = await db.query<{ status: string; stop_reason: string }>(`SELECT status, stop_reason FROM reminders WHERE patient_id = $1`, [dogs[2]!]);
+      expect(booked.remindersPaused).toBe(openBefore.length);
+      expect(await open()).toEqual([]);
+      const r = await db.query<{ status: string; stop_reason: string }>(`SELECT status, stop_reason FROM reminders WHERE id = ANY($1::uuid[])`, [openBefore]);
       expect(r.rows.every((x) => x.status === "stopped" && x.stop_reason === "euthanasia_booked")).toBe(true);
     }), 120_000);
 });

@@ -136,6 +136,8 @@ export function BookingFlow({
   const [date, setDate] = useState<string>("");
   const [days, setDays] = useState<string[]>([]);
   const [slots, setSlots] = useState<SlotsResult | null>(null);
+  /** Why no day can have a free time (pet can't have this service, or no one here can do it). */
+  const [daysBlocked, setDaysBlocked] = useState<string | null>(null);
   const [chosen, setChosen] = useState<number | null>(null);
   const [loadingDays, startDays] = useTransition();
   const [loadingSlots, startSlots] = useTransition();
@@ -152,14 +154,16 @@ export function BookingFlow({
   // When pet or service changes, find the next days with free times.
   useEffect(() => {
     setDays([]);
+    setDaysBlocked(null);
     setDate("");
     setSlots(null);
     setChosen(null);
     if (!pet || !serviceId) return;
     startDays(async () => {
       const next = await nextOpenDaysAction({ patientId: pet.id, serviceId, from: today });
-      setDays(next);
-      if (next[0]) setDate(next[0]);
+      setDays(next.days);
+      setDaysBlocked(next.blocked);
+      if (next.days[0]) setDate(next.days[0]);
     });
   }, [pet, serviceId, today]);
 
@@ -246,7 +250,13 @@ export function BookingFlow({
                   <Input type="date" min={today} value={date} onChange={(e) => setDate(e.target.value)} className="h-10 w-40" />
                 </label>
               </div>
-              {!loadingDays && days.length === 0 && !date && (
+              {!loadingDays && daysBlocked && !date && (
+                <Alert variant="error">
+                  <AlertCircle aria-hidden />
+                  <p>{daysBlocked}</p>
+                </Alert>
+              )}
+              {!loadingDays && !daysBlocked && days.length === 0 && !date && (
                 <p className="text-small text-muted-foreground">No free times in the next three weeks. Try another doctor or pick a later day.</p>
               )}
 
