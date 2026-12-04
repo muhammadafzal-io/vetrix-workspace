@@ -18,7 +18,7 @@ import { dictationLog } from "./dictation-debug";
 const METER_EVERY_MS = 100;
 
 /** Measures how long the microphone hears speech-level sound. null: this browser can't measure. */
-function startMeter(stream: MediaStream): { voicedMs: () => number | null; stop: () => void } {
+function startMeter(stream: MediaStream): { voicedMs: () => number | null; level: () => number; stop: () => void } {
   try {
     const ctx = new AudioContext();
     const analyser = ctx.createAnalyser();
@@ -28,12 +28,14 @@ function startMeter(stream: MediaStream): { voicedMs: () => number | null; stop:
     let voiced = 0;
     let ticks = 0;
     let peak = 0;
+    let last = 0;
     dictationLog("loudness meter started", { sampleRate: ctx.sampleRate, everyMs: METER_EVERY_MS, speechLevel: DICTATION_SPEECH.minLevel });
     const timer = setInterval(() => {
       analyser.getFloatTimeDomainData(samples);
       let sum = 0;
       for (const v of samples) sum += v * v;
       const rms = Math.sqrt(sum / samples.length);
+      last = rms;
       peak = Math.max(peak, rms);
       if (rms >= DICTATION_SPEECH.minLevel) voiced += METER_EVERY_MS;
       // Once a second: the loudest moment and how much speech so far.
@@ -44,13 +46,14 @@ function startMeter(stream: MediaStream): { voicedMs: () => number | null; stop:
     }, METER_EVERY_MS);
     return {
       voicedMs: () => voiced,
+      level: () => last,
       stop: () => {
         clearInterval(timer);
         void ctx.close().catch(() => undefined);
       },
     };
   } catch {
-    return { voicedMs: () => null, stop: () => undefined };
+    return { voicedMs: () => null, level: () => 0, stop: () => undefined };
   }
 }
 
@@ -146,7 +149,7 @@ export function useDictation(send: (recording: Recording) => Promise<{ ok: true 
       const blockedByPage = (document as Document & { featurePolicy?: { allowsFeature(f: string): boolean } }).featurePolicy?.allowsFeature("microphone") === false;
       setError(
         blockedByPage
-          ? "This page can't use the microphone yet. Reload the page, then press Dictate again."
+          ? "This page can't use the microphone yet. Reload the page, then tap the microphone again."
           : (e as Error).name === "NotAllowedError"
             ? "Allow the microphone in your browser to dictate (the icon at the left of the address bar)."
             : "No microphone was found.",
@@ -254,5 +257,9 @@ export function useDictation(send: (recording: Recording) => Promise<{ ok: true 
     [releaseMic],
   );
 
-  return { supported, status, seconds, error, start, stop, cancel, retry, discard };
+  /** Live loudness (RMS) for the level bars; 0 when not recording. */
+  const level = useCallback(() => meter.current?.level() ?? 0, []);
+  /** Speech heard so far in this recording (ms); null when the browser can't measure. */
+  const voicedMs = useCallback(() => meter.current?.voicedMs() ?? null, []);
+  return { supported, status, seconds, error, start, stop, cancel, retry, discard, level, voicedMs };
 }

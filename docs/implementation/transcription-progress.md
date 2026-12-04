@@ -385,3 +385,12 @@ No database migration.
 
 ### Errors and resolutions
 - None.
+
+## Easier to find: "Speak your note" (4 Dec 2026)
+
+Dictation was a small outline button under the text box, same weight as Tidy, labelled "Dictate SOAP". Changed (front end only, no rule or database changes):
+- While the note is empty, a large start card with one round microphone button, "Speak your note", one line of help, the owner hint and the steps 1 Speak → 2 Check the draft → 3 Approve and save. The text box stays below it ("Or type here").
+- Recording bar: "Listening…", timer of 5:00, live level bars from the existing loudness meter (red at speech level), big Stop and Cancel; after 4 s with no speech: "We can't hear you…".
+- Once there is text the card collapses; the toolbar has "Speak more", Tidy, and "Turn into clinical note" (was "Draft SOAP note"; the tooltip explains SOAP).
+- One flow hook (`useDictateFlow`, `dictate-button.tsx`) feeds the start card, toolbar mic and panel, so they share one recording. `useDictation` now also returns `level()` and `voicedMs()`.
+Verified in the browser: start card, recording bar (cancelled, nothing sent), collapse to toolbar when typing. Real microphone speech not yet tested.

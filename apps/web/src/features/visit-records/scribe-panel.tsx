@@ -46,7 +46,7 @@ export function ScribeDraftButton({
   draftRequest = 0,
 }: {
   scribe: ScribeProps;
-  /** Changes when "Dictate SOAP" has added words: start a draft from the box. */
+  /** Changes when "Speak your note" has added words: start a draft from the box. */
   draftRequest?: number;
   /** "contents" in the note toolbar: the button sits in the row, the draft below it. */
   className?: string;
@@ -79,10 +79,14 @@ export function ScribeDraftButton({
         variant="secondary"
         size="sm"
         disabled={busy || words < SCRIBE_DRAFT_LIMITS.minDictationChars || words > SCRIBE_DRAFT_LIMITS.maxDictationChars}
-        title={words < SCRIBE_DRAFT_LIMITS.minDictationChars ? "Dictate or type what you found first" : "Sort your words into a SOAP draft, with the pet's history as background"}
+        title={
+          words < SCRIBE_DRAFT_LIMITS.minDictationChars
+            ? "Speak or type what you found first"
+            : "Sorts your words into Subjective, Objective, Assessment and Plan (SOAP), with the pet's history as background"
+        }
         onClick={ask}
       >
-        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <FileText aria-hidden />} {busy ? "Drafting…" : "Draft SOAP note"}
+        {busy ? <Loader2 className="animate-spin" aria-hidden /> : <FileText aria-hidden />} {busy ? "Writing the clinical note…" : "Turn into clinical note"}
       </Button>
       {problem && <p className="basis-full text-caption text-destructive">{problem}</p>}
       {result && (

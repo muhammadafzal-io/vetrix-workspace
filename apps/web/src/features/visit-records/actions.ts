@@ -389,7 +389,7 @@ export async function draftNoteAction(visitId: string, transcript: string): Prom
     if (scribeMode(getEnv()) === "off") throw new RuleViolationError("scribe.off", "The AI scribe isn't switched on.");
     // 3. Enough of the doctor's own words to draft from, and not too many.
     const words = transcript.trim();
-    if (words.length < SCRIBE_DRAFT_LIMITS.minDictationChars) throw new ValidationError("Dictate or type what you found first: the draft is built only from your words.");
+    if (words.length < SCRIBE_DRAFT_LIMITS.minDictationChars) throw new ValidationError("Speak or type what you found first: the draft is built only from your words.");
     if (words.length > SCRIBE_DRAFT_LIMITS.maxDictationChars) {
       throw new ValidationError(`A draft works on up to ${SCRIBE_DRAFT_LIMITS.maxDictationChars.toLocaleString("en-US")} characters.`);
     }

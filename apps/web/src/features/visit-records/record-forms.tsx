@@ -16,7 +16,7 @@ import { Textarea } from "@/components/ui/textarea";
 import type { ActionResult } from "@/lib/action-result";
 import { cn } from "@/lib/utils";
 import { fieldError, FormError, SubmitButton } from "@/features/clients/form-bits";
-import { DictateButton, type DictateFn } from "./dictate-button";
+import { DictateMicButton, DictatePanel, DictateStart, useDictateFlow, type DictateFn } from "./dictate-button";
 import { dictationLog } from "./dictation-debug";
 import { ScribeDraftButton, type ScribeProps } from "./scribe-panel";
 import { shrinkPhoto } from "./shrink-photo";
@@ -99,7 +99,7 @@ export function EntryForm({
             scribe={kind === "note" ? scribe : undefined}
             restoredReceipt={valueOf(state, "scribeReceipt") || null}
             defaultValue={valueOf(state, "body") ?? ""}
-            placeholder={kind === "note" ? "Findings, what was done, what you decided. Shorthand is fine, or press Dictate." : "Care at home, medicines already prescribed, when to come back"}
+            placeholder={kind === "note" ? "Findings, what was done, what you decided. Shorthand is fine." : "Care at home, medicines already prescribed, when to come back"}
           />
         )}
       </FormField>
@@ -149,7 +149,7 @@ function TidyableText({
   const [used, setUsed] = useState(false);
   // The server's signed receipt for an approved AI scribe draft in the box (Modules 5 and 6).
   const [receipt, setReceipt] = useState<string | null>(restoredReceipt);
-  // "Dictate SOAP": bumped after dictated words land in the box, to start a draft.
+  // Speaking with the scribe on: bumped after dictated words land in the box, to start a draft.
   const [draftRequest, setDraftRequest] = useState(0);
   const [busy, start] = useTransition();
   const ask = () =>
@@ -159,6 +159,21 @@ function TidyableText({
       if (r.ok) setDraft(r.draft);
       else setProblem(r.error);
     });
+  // One dictation flow for the start card, the toolbar mic and the recording panel.
+  const flow = useDictateFlow({
+    dictate: dictation?.dictate ?? (async () => ({ ok: false, error: "Dictation is off.", retry: false, dictationId: "" })),
+    auto: scribe ? { onAdded: () => setDraftRequest((n) => n + 1) } : undefined,
+    onText: (text) => {
+      setValue((v) => {
+        const next = appendDictation(v, text, VISIT_RECORD_LIMITS.entryChars);
+        dictationLog(`TidyableText onText → appendDictation: box ${v.length} chars + dictated ${text.length} chars → ${next.length} chars; hidden field dictated=1`);
+        return next;
+      });
+      setDictated(true);
+    },
+  });
+  // While the note is empty and nothing is in progress, speaking is the first thing offered.
+  const showStart = Boolean(dictation) && value.trim() === "" && !flow.active;
   const testing = Boolean(dictation?.testOnly || scribe?.testOnly);
   const hasTools = Boolean(dictation || tidy || scribe);
   return (
@@ -169,7 +184,9 @@ function TidyableText({
         </p>
       )}
       {/* The text box and its AI tools are one block, like a message composer. */}
-      <div className="rounded-lg border border-input bg-card shadow-card focus-within:ring-2 focus-within:ring-ring">
+      <div className="overflow-hidden rounded-lg border border-input bg-card shadow-card focus-within:ring-2 focus-within:ring-ring">
+        {dictation && showStart && <DictateStart flow={flow} kind={kind} />}
+        {dictation && <DictatePanel flow={flow} />}
         <Textarea
           {...field}
           name="body"
@@ -177,35 +194,19 @@ function TidyableText({
           maxLength={VISIT_RECORD_LIMITS.entryChars}
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          placeholder={placeholder}
-          className="min-h-36 resize-y rounded-b-none border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0"
+          placeholder={showStart ? "Or type here: findings, what was done, what you decided." : placeholder}
+          className={cn("resize-y rounded-none border-0 shadow-none focus-visible:ring-0 focus-visible:ring-offset-0", showStart ? "min-h-20" : "min-h-36")}
         />
         {hasTools && (
           <div className="flex flex-wrap items-center gap-1.5 rounded-b-lg border-t bg-muted/40 p-2">
-            {dictation && (
-              <DictateButton
-                className="contents"
-                banner={false}
-                auto={scribe ? { label: "Dictate SOAP", onAdded: () => setDraftRequest((n) => n + 1) } : undefined}
-                dictate={dictation.dictate}
-                testOnly={dictation.testOnly}
-                onText={(text) => {
-                  setValue((v) => {
-                    const next = appendDictation(v, text, VISIT_RECORD_LIMITS.entryChars);
-                    dictationLog(`TidyableText onText → appendDictation: box ${v.length} chars + dictated ${text.length} chars → ${next.length} chars; hidden field dictated=1`);
-                    return next;
-                  });
-                  setDictated(true);
-                }}
-              />
-            )}
+            {dictation && !showStart && <DictateMicButton flow={flow} />}
             {tidy && (
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
                 disabled={busy || !value.trim() || value.length > VISIT_AI_MAX_INPUT}
-                title={!value.trim() ? "Type or dictate first" : "Reword your text into clear sentences"}
+                title={!value.trim() ? "Speak or type first" : "Reword your text into clear sentences"}
                 onClick={ask}
               >
                 {busy ? <Loader2 className="animate-spin" aria-hidden /> : <Sparkles aria-hidden />} Tidy
@@ -227,20 +228,20 @@ function TidyableText({
           </div>
         )}
       </div>
-      {dictation && kind === "note" && (
+      {dictation && kind === "note" && !showStart && (
         // The recording has no speaker labels (dictation, not a recorded conversation):
         // phrasing is how the draft tells the owner's words from the doctor's.
         <p className="flex items-start gap-1.5 rounded-md bg-primary/5 px-2.5 py-1.5 text-caption text-foreground">
           <Info className="mt-px size-3.5 shrink-0 text-primary" aria-hidden />
           <span>
-            Dictate is for your own words, not the conversation: narrate what you found and decided. Start what the owner told you with
-            &ldquo;Owner says…&rdquo; so it stays under Subjective and is never treated as your assessment.
+            Speak your own findings, not the conversation. Start what the owner told you with &ldquo;Owner says…&rdquo; so it is never treated as
+            your assessment.
           </span>
         </p>
       )}
       {hasTools && (
         <p className="text-caption text-muted-foreground">
-          {[dictation && (scribe ? "Dictate SOAP turns speech into text and drafts the note" : "Dictate turns speech into text"), tidy && "Tidy rewords only", scribe && "Draft SOAP note sorts your words"].filter(Boolean).join(" · ")}. The AI never
+          {[dictation && (scribe ? "Speak your note turns speech into a clinical note draft" : "Speak your note turns speech into text"), tidy && "Tidy rewords only", scribe && "Turn into clinical note sorts your words"].filter(Boolean).join(" · ")}. The AI never
           adds findings, medicines or doses, and nothing is saved until you press Save.
         </p>
       )}
